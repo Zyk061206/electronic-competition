@@ -20,7 +20,10 @@ typedef struct {
     volatile uint32_t ready_mask;
     volatile uint32_t dropped_half_count;
     volatile uint32_t error_count;
+    volatile uint32_t sample_rate_change_count;
+    volatile float sample_rate_hz;
     bool running;
+    bool trigger_paused;
 } ec_stm32h7_dual_adc_dma_t;
 
 /*
@@ -41,6 +44,25 @@ bool ec_stm32h7_dual_adc_dma_start(
     ec_stm32h7_dual_adc_dma_t *stream);
 void ec_stm32h7_dual_adc_dma_stop(
     ec_stm32h7_dual_adc_dma_t *stream);
+/*
+ * Pause only the external conversion trigger. ADC and circular DMA state are
+ * kept intact, so sampling can resume without another ADC calibration.
+ */
+bool ec_stm32h7_dual_adc_dma_pause_trigger(
+    ec_stm32h7_dual_adc_dma_t *stream);
+bool ec_stm32h7_dual_adc_dma_resume_trigger(
+    ec_stm32h7_dual_adc_dma_t *stream);
+/*
+ * Change a base-trigger timer rate without stopping or recalibrating the
+ * ADCs. timer_clock_hz is the actual timer input clock after clock-tree
+ * calibration. The timer is paused, PSC/ARR/CNT are updated, stale DMA-ready
+ * flags are discarded, then triggering resumes.
+ */
+bool ec_stm32h7_dual_adc_dma_set_sample_rate(
+    ec_stm32h7_dual_adc_dma_t *stream,
+    uint32_t timer_clock_hz,
+    float requested_sample_rate_hz,
+    float *actual_sample_rate_hz);
 bool ec_stm32h7_dual_adc_dma_take_ready(
     ec_stm32h7_dual_adc_dma_t *stream,
     const uint32_t **frames,

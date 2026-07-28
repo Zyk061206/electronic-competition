@@ -65,6 +65,12 @@ void Error_Handler(void);
 #define DDS_FQ_UD_GPIO_Port GPIOB
 #define DDS_D7_Pin GPIO_PIN_1
 #define DDS_D7_GPIO_Port GPIOB
+#define PE4302_LE_Pin GPIO_PIN_1
+#define PE4302_LE_GPIO_Port GPIOD
+#define PE4302_CLK_Pin GPIO_PIN_3
+#define PE4302_CLK_GPIO_Port GPIOD
+#define PE4302_DATA_Pin GPIO_PIN_5
+#define PE4302_DATA_GPIO_Port GPIOD
 
 /* USER CODE BEGIN Private defines */
 

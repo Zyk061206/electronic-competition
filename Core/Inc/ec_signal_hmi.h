@@ -72,6 +72,12 @@ bool ec_signal_hmi_set_sweep_text(ec_signal_hmi_t *display,
 bool ec_signal_hmi_clear_sweep_curve(ec_signal_hmi_t *display);
 bool ec_signal_hmi_add_sweep_point(ec_signal_hmi_t *display,
                                    uint8_t value);
+bool ec_signal_hmi_draw_sweep_line(ec_signal_hmi_t *display,
+                                   uint16_t x1,
+                                   uint16_t y1,
+                                   uint16_t x2,
+                                   uint16_t y2,
+                                   uint16_t color);
 
 void ec_signal_hmi_uart_tx_complete_callback(
     ec_signal_hmi_t *display,

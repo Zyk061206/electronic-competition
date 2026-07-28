@@ -23,6 +23,8 @@
 /* USER CODE BEGIN Includes */
 #include "ec_adc_multichannel.h"
 #include "ec_board_ad9850.h"
+#include "ec_board_pe4302.h"
+#include "ec_dds_sweep_demo.h"
 #include "ec_dual_signal_analysis.h"
 #include "ec_measurement_filter.h"
 #include "ec_signal_hmi.h"
@@ -49,12 +51,14 @@
  * the core board is later switched to a crystal-derived HSE clock.
  */
 #define APP_ADC_SAMPLE_RATE_HZ   100278.76f
+#define APP_TIM3_EFFECTIVE_CLOCK_HZ 200557520u
 #define APP_ADC_FREQ_MIN_P2P     128.0f
 #define APP_DUAL_MIN_RMS_RAW     64.0f
 #define APP_DISPLAY_FILTER_ALPHA 0.10f
 #define APP_HMI_REFRESH_MS       500u
 #define APP_ADC_VREF_SETTLE_MS   1000u
 #define APP_DDS_TEST_FREQUENCY_HZ 1000.0
+#define APP_PE4302_INITIAL_ATTENUATION_DB 0.0f
 
 /* USER CODE END PD */
 
@@ -97,6 +101,7 @@ volatile uint32_t g_adc_error_count = 0u;
 volatile uint32_t g_adc_start_status = 0u;
 volatile uint32_t g_adc_first_packed = 0u;
 volatile uint32_t g_adc_dual_ccr = 0u;
+volatile float g_adc_analysis_sample_rate_hz = 0.0f;
 
 volatile float g_pc4_min_v = 0.0f;
 volatile float g_pc4_max_v = 0.0f;
@@ -153,10 +158,17 @@ static void App_ProcessAdc(void)
   size_t frame_count;
   unsigned int half_index;
 
-  while (ec_stm32h7_dual_adc_dma_take_ready(&g_adc_stream,
-                                            &packed_frames,
-                                            &frame_count,
-                                            &half_index))
+  /*
+   * Process at most one DMA half per main-loop pass. At high dynamic sample
+   * rates the producer can outrun the O0/debug signal analysis; draining in
+   * a while-loop would then starve the DDS sweep and HMI services forever.
+   * A later DMA callback may replace an unprocessed half and records that in
+   * dropped_half_count, which is preferable to freezing all control logic.
+   */
+  if (ec_stm32h7_dual_adc_dma_take_ready(&g_adc_stream,
+                                         &packed_frames,
+                                         &frame_count,
+                                         &half_index))
   {
     /*
      * Cortex-M7 is little-endian, so each packed 32-bit frame appears as
@@ -169,10 +181,17 @@ static void App_ProcessAdc(void)
     float common_frequency_hz;
     const float raw_to_voltage =
         APP_ADC_REFERENCE_V / (float)APP_ADC_FULL_SCALE;
+    const float analysis_sample_rate_hz =
+        (g_adc_stream.sample_rate_hz > 0.0f)
+        ? g_adc_stream.sample_rate_hz
+        : APP_ADC_SAMPLE_RATE_HZ;
     ec_signal_metrics_t pc4_metrics;
     ec_signal_metrics_t pa6_metrics;
     ec_dual_signal_result_t dual_result;
     ec_filtered_measurement_t filtered_result;
+
+    g_adc_analysis_sample_rate_hz =
+        analysis_sample_rate_hz;
 
     if (frame_count > 0u)
     {
@@ -180,7 +199,16 @@ static void App_ProcessAdc(void)
     }
     g_adc_dual_ccr = ADC12_COMMON->CCR;
 
-    if ((frame_count > 0u) &&
+    if (ec_dds_sweep_demo_process_adc_block(
+            packed_frames,
+            frame_count,
+            analysis_sample_rate_hz,
+            half_index))
+    {
+      g_adc_last_half = half_index;
+      g_adc_block_count++;
+    }
+    else if ((frame_count > 0u) &&
         ec_adc_channel_mean_u16(samples,
                                 frame_count,
                                 APP_ADC_CHANNEL_COUNT,
@@ -196,7 +224,7 @@ static void App_ProcessAdc(void)
             frame_count,
             APP_ADC_CHANNEL_COUNT,
             0u,
-            APP_ADC_SAMPLE_RATE_HZ,
+            analysis_sample_rate_hz,
             APP_ADC_FULL_SCALE,
             APP_ADC_REFERENCE_V,
             APP_ADC_FREQ_MIN_P2P,
@@ -206,7 +234,7 @@ static void App_ProcessAdc(void)
             frame_count,
             APP_ADC_CHANNEL_COUNT,
             1u,
-            APP_ADC_SAMPLE_RATE_HZ,
+            analysis_sample_rate_hz,
             APP_ADC_FULL_SCALE,
             APP_ADC_REFERENCE_V,
             APP_ADC_FREQ_MIN_P2P,
@@ -258,7 +286,7 @@ static void App_ProcessAdc(void)
               APP_ADC_CHANNEL_COUNT,
               0u,
               1u,
-              APP_ADC_SAMPLE_RATE_HZ,
+              analysis_sample_rate_hz,
               common_frequency_hz,
               APP_DUAL_MIN_RMS_RAW,
               &dual_result) &&
@@ -380,10 +408,20 @@ int main(void)
    * PA2=RESET, PC5=W_CLK, PB0=FQ_UD, PB1=serial DATA.
    * Start at 1 kHz only as a hardware-template self-test.
    */
-  if (!ec_board_ad9850_init() ||
-      !ec_board_ad9850_set(APP_DDS_TEST_FREQUENCY_HZ, 0u))
+  if (!ec_board_ad9850_start(APP_DDS_TEST_FREQUENCY_HZ, 0u))
   {
     g_adc_start_status = 0xE4u;
+    Error_Handler();
+  }
+
+  /*
+   * PE4302 board wiring:
+   * PD1=LE, PD3=CLK, PD5=serial DATA. Start at 0 dB attenuation.
+   */
+  if (!ec_board_pe4302_init(
+          APP_PE4302_INITIAL_ATTENUATION_DB))
+  {
+    g_adc_start_status = 0xE7u;
     Error_Handler();
   }
 
@@ -410,6 +448,16 @@ int main(void)
     Error_Handler();
   }
 
+  if (!ec_dds_sweep_demo_init(
+          &g_signal_hmi,
+          &g_adc_stream,
+          APP_TIM3_EFFECTIVE_CLOCK_HZ,
+          APP_ADC_SAMPLE_RATE_HZ))
+  {
+    g_adc_start_status = 0xE5u;
+    Error_Handler();
+  }
+
   if (!ec_stm32h7_dual_adc_dma_bind(
           &g_adc_stream,
           &hadc1,
@@ -421,6 +469,16 @@ int main(void)
           false))
   {
     g_adc_start_status = 0xE1u;
+    Error_Handler();
+  }
+
+  if (!ec_stm32h7_dual_adc_dma_set_sample_rate(
+          &g_adc_stream,
+          APP_TIM3_EFFECTIVE_CLOCK_HZ,
+          APP_ADC_SAMPLE_RATE_HZ,
+          NULL))
+  {
+    g_adc_start_status = 0xE6u;
     Error_Handler();
   }
 
@@ -442,8 +500,10 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
     ec_signal_hmi_service(&g_signal_hmi);
+    ec_dds_sweep_demo_service();
     App_ProcessAdc();
     ec_signal_hmi_service(&g_signal_hmi);
+    ec_dds_sweep_demo_service();
   }
   /* USER CODE END 3 */
 }
@@ -589,7 +649,7 @@ static void MX_ADC1_Init(void)
   */
   sConfig.Channel = ADC_CHANNEL_4;
   sConfig.Rank = ADC_REGULAR_RANK_1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_64CYCLES_5;
+  sConfig.SamplingTime = ADC_SAMPLETIME_16CYCLES_5;
   sConfig.SingleDiff = ADC_SINGLE_ENDED;
   sConfig.OffsetNumber = ADC_OFFSET_NONE;
   sConfig.Offset = 0;
@@ -647,7 +707,7 @@ static void MX_ADC2_Init(void)
   */
   sConfig.Channel = ADC_CHANNEL_3;
   sConfig.Rank = ADC_REGULAR_RANK_1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_64CYCLES_5;
+  sConfig.SamplingTime = ADC_SAMPLETIME_16CYCLES_5;
   sConfig.SingleDiff = ADC_SINGLE_ENDED;
   sConfig.OffsetNumber = ADC_OFFSET_NONE;
   sConfig.Offset = 0;
@@ -789,6 +849,7 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
   __HAL_RCC_GPIOE_CLK_ENABLE();
+  __HAL_RCC_GPIOD_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(DDS_RST_GPIO_Port, DDS_RST_Pin, GPIO_PIN_RESET);
@@ -798,6 +859,10 @@ static void MX_GPIO_Init(void)
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, DDS_FQ_UD_Pin|DDS_D7_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Levels */
+  HAL_GPIO_WritePin(PE4302_LE_GPIO_Port, PE4302_LE_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOD, PE4302_CLK_Pin|PE4302_DATA_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : DDS_RST_Pin */
   GPIO_InitStruct.Pin = DDS_RST_Pin;
@@ -819,6 +884,13 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : PE4302_LE_Pin PE4302_CLK_Pin PE4302_DATA_Pin */
+  GPIO_InitStruct.Pin = PE4302_LE_Pin|PE4302_CLK_Pin|PE4302_DATA_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 

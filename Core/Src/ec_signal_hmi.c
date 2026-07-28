@@ -477,6 +477,32 @@ bool ec_signal_hmi_add_sweep_point(ec_signal_hmi_t *display,
         (unsigned int)value);
 }
 
+bool ec_signal_hmi_draw_sweep_line(ec_signal_hmi_t *display,
+                                   uint16_t x1,
+                                   uint16_t y1,
+                                   uint16_t x2,
+                                   uint16_t y2,
+                                   uint16_t color)
+{
+    if (!display || !display->initialized ||
+        display->current_page != EC_SIGNAL_HMI_PAGE_SWEEP ||
+        display->page2_clear_pending ||
+        x1 >= 320u || x2 >= 320u ||
+        y1 >= 200u || y2 >= 200u ||
+        !tick_reached(HAL_GetTick(), display->page_ready_tick)) {
+        return false;
+    }
+
+    return ec_hmi_send_command(
+        &display->hmi,
+        "line %u,%u,%u,%u,%u",
+        (unsigned int)x1,
+        (unsigned int)y1,
+        (unsigned int)x2,
+        (unsigned int)y2,
+        (unsigned int)color);
+}
+
 void ec_signal_hmi_uart_tx_complete_callback(
     ec_signal_hmi_t *display,
     UART_HandleTypeDef *uart)

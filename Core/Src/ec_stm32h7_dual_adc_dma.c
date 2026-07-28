@@ -59,7 +59,10 @@ bool ec_stm32h7_dual_adc_dma_bind(
     stream->ready_mask = 0u;
     stream->dropped_half_count = 0u;
     stream->error_count = 0u;
+    stream->sample_rate_change_count = 0u;
+    stream->sample_rate_hz = 0.0f;
     stream->running = false;
+    stream->trigger_paused = false;
     return true;
 }
 
@@ -115,6 +118,7 @@ bool ec_stm32h7_dual_adc_dma_start(
         stream->running = false;
         return false;
     }
+    stream->trigger_paused = false;
     return true;
 }
 
@@ -124,7 +128,106 @@ void ec_stm32h7_dual_adc_dma_stop(
     if (!stream || !stream->master) return;
     stream->running = false;
     trigger_stop(stream);
+    stream->trigger_paused = false;
     (void)HAL_ADCEx_MultiModeStop_DMA(stream->master);
+}
+
+bool ec_stm32h7_dual_adc_dma_pause_trigger(
+    ec_stm32h7_dual_adc_dma_t *stream)
+{
+    uint32_t primask;
+
+    if (!stream || !stream->running) return false;
+    if (stream->trigger_paused) return true;
+
+    trigger_stop(stream);
+    primask = __get_PRIMASK();
+    __disable_irq();
+    stream->ready_mask = 0u;
+    if (primask == 0u) __enable_irq();
+    stream->trigger_paused = true;
+    return true;
+}
+
+bool ec_stm32h7_dual_adc_dma_resume_trigger(
+    ec_stm32h7_dual_adc_dma_t *stream)
+{
+    if (!stream || !stream->running) return false;
+    if (!stream->trigger_paused) return true;
+
+    if (trigger_start(stream) != HAL_OK) {
+        stream->error_count++;
+        return false;
+    }
+    stream->trigger_paused = false;
+    return true;
+}
+
+bool ec_stm32h7_dual_adc_dma_set_sample_rate(
+    ec_stm32h7_dual_adc_dma_t *stream,
+    uint32_t timer_clock_hz,
+    float requested_sample_rate_hz,
+    float *actual_sample_rate_hz)
+{
+    TIM_TypeDef *timer;
+    uint32_t divider;
+    uint32_t primask;
+    bool restart;
+
+    if (!stream || !stream->trigger_timer ||
+        stream->trigger_channel !=
+            EC_STM32H7_DUAL_ADC_TIMER_BASE_TRIGGER ||
+        timer_clock_hz == 0u ||
+        requested_sample_rate_hz <= 0.0f ||
+        requested_sample_rate_hz >
+            (float)timer_clock_hz) {
+        return false;
+    }
+
+    divider = (uint32_t)(
+        (float)timer_clock_hz /
+        requested_sample_rate_hz + 0.5f);
+    if (divider < 1u) divider = 1u;
+
+    timer = stream->trigger_timer->Instance;
+    if (!timer) return false;
+
+    /*
+     * TIM3 is a 16-bit timer. ARR is also limited by the timer instance for
+     * any future board that binds another 16-bit base trigger.
+     */
+    if (divider - 1u > 0xffffu) return false;
+
+    restart = stream->running;
+    if (restart) trigger_stop(stream);
+
+    __HAL_TIM_DISABLE(stream->trigger_timer);
+    __HAL_TIM_SET_PRESCALER(stream->trigger_timer, 0u);
+    __HAL_TIM_SET_AUTORELOAD(stream->trigger_timer, divider - 1u);
+    __HAL_TIM_SET_COUNTER(stream->trigger_timer, 0u);
+    timer->EGR = TIM_EGR_UG;
+    __HAL_TIM_CLEAR_FLAG(stream->trigger_timer, TIM_FLAG_UPDATE);
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    stream->ready_mask = 0u;
+    if (primask == 0u) __enable_irq();
+
+    stream->sample_rate_hz =
+        (float)timer_clock_hz / (float)divider;
+    stream->sample_rate_change_count++;
+    if (actual_sample_rate_hz) {
+        *actual_sample_rate_hz = stream->sample_rate_hz;
+    }
+
+    if (restart && trigger_start(stream) != HAL_OK) {
+        stream->error_count++;
+        stream->running = false;
+        stream->trigger_paused = false;
+        return false;
+    }
+    if (restart) stream->trigger_paused = false;
+    return true;
 }
 
 static bool mark_ready(ec_stm32h7_dual_adc_dma_t *stream,
