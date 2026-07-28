@@ -23,9 +23,9 @@
 /* USER CODE BEGIN Includes */
 #include "ec_adc_multichannel.h"
 #include "ec_board_ad9850.h"
-#include "ec_board_pe4302.h"
 #include "ec_dds_sweep_demo.h"
 #include "ec_dual_signal_analysis.h"
+#include "ec_g_measurement_app.h"
 #include "ec_measurement_filter.h"
 #include "ec_signal_hmi.h"
 #include "ec_signal_metrics.h"
@@ -45,12 +45,12 @@
 #define APP_ADC_REFERENCE_V      3.15f
 #define APP_ADC_FULL_SCALE       65535u
 /*
- * TIM3 is nominally 100 kS/s, but the present board runs PLL1 from HSI.
- * A six-point generator measurement (500 Hz to 20 kHz) gives an effective
- * sampling rate of 100278.76 S/s. Replace this with the exact timer rate if
- * the core board is later switched to a crystal-derived HSE clock.
+ * G topic target: about 2 MS/s so a 4096-point FFT has <500 Hz bin spacing.
+ * The timer input clock below was calibrated on this board. The timer module
+ * records the exact realizable sample rate after integer PSC/ARR division;
+ * all frequency analysis uses that actual value rather than this request.
  */
-#define APP_ADC_SAMPLE_RATE_HZ   100278.76f
+#define APP_ADC_SAMPLE_RATE_HZ   2000000.0f
 #define APP_TIM3_EFFECTIVE_CLOCK_HZ 200557520u
 #define APP_ADC_FREQ_MIN_P2P     128.0f
 #define APP_DUAL_MIN_RMS_RAW     64.0f
@@ -58,7 +58,6 @@
 #define APP_HMI_REFRESH_MS       500u
 #define APP_ADC_VREF_SETTLE_MS   1000u
 #define APP_DDS_TEST_FREQUENCY_HZ 1000.0
-#define APP_PE4302_INITIAL_ATTENUATION_DB 0.0f
 
 /* USER CODE END PD */
 
@@ -198,6 +197,20 @@ static void App_ProcessAdc(void)
       g_adc_first_packed = packed_frames[0];
     }
     g_adc_dual_ccr = ADC12_COMMON->CCR;
+
+    /*
+     * G-topic analyzer currently uses the PC4/ADC1 sample from the existing
+     * simultaneous dual-ADC stream. It runs only on the home page so the
+     * legacy phase and sweep demonstrations remain independently testable.
+     */
+    if (ec_signal_hmi_current_page(&g_signal_hmi) ==
+            EC_SIGNAL_HMI_PAGE_MENU)
+    {
+      (void)ec_g_measurement_app_process_interleaved_u16(
+          samples,
+          frame_count,
+          analysis_sample_rate_hz);
+    }
 
     if (ec_dds_sweep_demo_process_adc_block(
             packed_frames,
@@ -415,17 +428,6 @@ int main(void)
   }
 
   /*
-   * PE4302 board wiring:
-   * PD1=LE, PD3=CLK, PD5=serial DATA. Start at 0 dB attenuation.
-   */
-  if (!ec_board_pe4302_init(
-          APP_PE4302_INITIAL_ATTENUATION_DB))
-  {
-    g_adc_start_status = 0xE7u;
-    Error_Handler();
-  }
-
-  /*
    * 本板VREF+上电后存在可测的建立过程。RM0433建议VREF+变化超过10%后
    * 重新校准ADC，因此应等待参考电压稳定，再由采集模块执行完整校准。
    */
@@ -469,6 +471,16 @@ int main(void)
           false))
   {
     g_adc_start_status = 0xE1u;
+    Error_Handler();
+  }
+
+  if (!ec_g_measurement_app_init(
+          APP_ADC_REFERENCE_V / (float)APP_ADC_FULL_SCALE,
+          APP_ADC_CHANNEL_COUNT,
+          0u,
+          &g_adc_stream))
+  {
+    g_adc_start_status = 0xE7u;
     Error_Handler();
   }
 
@@ -649,7 +661,7 @@ static void MX_ADC1_Init(void)
   */
   sConfig.Channel = ADC_CHANNEL_4;
   sConfig.Rank = ADC_REGULAR_RANK_1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_16CYCLES_5;
+  sConfig.SamplingTime = ADC_SAMPLETIME_8CYCLES_5;
   sConfig.SingleDiff = ADC_SINGLE_ENDED;
   sConfig.OffsetNumber = ADC_OFFSET_NONE;
   sConfig.Offset = 0;
@@ -707,7 +719,7 @@ static void MX_ADC2_Init(void)
   */
   sConfig.Channel = ADC_CHANNEL_3;
   sConfig.Rank = ADC_REGULAR_RANK_1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_16CYCLES_5;
+  sConfig.SamplingTime = ADC_SAMPLETIME_8CYCLES_5;
   sConfig.SingleDiff = ADC_SINGLE_ENDED;
   sConfig.OffsetNumber = ADC_OFFSET_NONE;
   sConfig.Offset = 0;
@@ -849,7 +861,6 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
   __HAL_RCC_GPIOE_CLK_ENABLE();
-  __HAL_RCC_GPIOD_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(DDS_RST_GPIO_Port, DDS_RST_Pin, GPIO_PIN_RESET);
@@ -859,10 +870,6 @@ static void MX_GPIO_Init(void)
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, DDS_FQ_UD_Pin|DDS_D7_Pin, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin Output Levels */
-  HAL_GPIO_WritePin(PE4302_LE_GPIO_Port, PE4302_LE_Pin, GPIO_PIN_RESET);
-  HAL_GPIO_WritePin(GPIOD, PE4302_CLK_Pin|PE4302_DATA_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : DDS_RST_Pin */
   GPIO_InitStruct.Pin = DDS_RST_Pin;
@@ -884,13 +891,6 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
-
-  /*Configure GPIO pins : PE4302_LE_Pin PE4302_CLK_Pin PE4302_DATA_Pin */
-  GPIO_InitStruct.Pin = PE4302_LE_Pin|PE4302_CLK_Pin|PE4302_DATA_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
