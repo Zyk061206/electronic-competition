@@ -1,0 +1,31 @@
+# STM32CubeIDE generated build directories
+/Debug/
+/Release/
+
+# Eclipse/CubeIDE local workspace state
+/.settings/
+*.launch
+.metadata/
+
+# Compiler and linker output
+*.o
+*.d
+*.su
+*.cyclo
+*.elf
+*.hex
+*.bin
+*.map
+*.list
+*.size
+
+# Debugger logs
+st-link_gdbserver_log.txt
+*.log
+
+# Operating-system and editor files
+.DS_Store
+Thumbs.db
+*~
+*.bak
+*.swp
