@@ -44,14 +44,14 @@
 #define APP_ADC_REFERENCE_V      3.15f
 #define APP_ADC_FULL_SCALE       65535u
 /*
- * G topic target: about 2 MS/s so a 4096-point FFT has <500 Hz bin spacing.
- * DMA timing on this board shows that TIM3 produces about 100 MHz worth of
- * update counts.  Use the effective trigger clock here so a 2 MS/s request
- * selects ARR=49 instead of ARR=99. Frequency analysis still uses the
- * DWT-measured sample cadence and is not tied to this nominal value.
+ * G topic target: 2 MS/s so a 4096-point FFT has <500 Hz bin spacing.
+ * APB1 runs at 100 MHz with a /2 prescaler, therefore the STM32 timer x2
+ * rule makes the TIM3 counter clock 200 MHz. ARR=99 consequently generates
+ * a uniform 2 MHz TRGO.  Do not use 100 MHz here: ARR=49 would drive TRGO at
+ * 4 MHz, overrun the ADC conversion cadence, and create nonuniform sampling.
  */
 #define APP_ADC_SAMPLE_RATE_HZ   2000000.0f
-#define APP_TIM3_EFFECTIVE_CLOCK_HZ 100000000u
+#define APP_TIM3_EFFECTIVE_CLOCK_HZ 200000000u
 #define APP_ADC_FREQ_MIN_P2P     128.0f
 #define APP_DUAL_MIN_RMS_RAW     64.0f
 #define APP_DISPLAY_FILTER_ALPHA 0.10f
@@ -789,7 +789,7 @@ static void MX_TIM3_Init(void)
   htim3.Instance = TIM3;
   htim3.Init.Prescaler = 0;
   htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim3.Init.Period = 1999;
+  htim3.Init.Period = 99;
   htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
   htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
   if (HAL_TIM_Base_Init(&htim3) != HAL_OK)
