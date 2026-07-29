@@ -171,9 +171,11 @@ static void App_RecordAdcDmaTiming(ADC_HandleTypeDef *hadc)
 {
   uint32_t now;
   uint32_t interval;
+  float expected_interval;
 
   if (hadc != g_adc_stream.master ||
-      (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0u)
+      (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0u ||
+      g_adc_stream.sample_rate_hz <= 0.0f)
   {
     return;
   }
@@ -182,11 +184,25 @@ static void App_RecordAdcDmaTiming(ADC_HandleTypeDef *hadc)
   if (g_adc_dma_callback_count > 0u)
   {
     interval = now - g_adc_dma_previous_callback_cycle;
-    g_adc_dma_interval_cycles = interval;
-    if (interval > 0u &&
-        interval < g_adc_dma_min_interval_cycles)
+    expected_interval =
+        ((float)(APP_ADC_BUFFER_FRAMES / 2u) *
+         (float)SystemCoreClock) /
+        g_adc_stream.sample_rate_hz;
+
+    /*
+     * Halting the core does not necessarily halt DMA. On resume, pending
+     * half/full callbacks can run almost back-to-back. Reject both those
+     * short intervals and the long debugger halt; neither represents the
+     * ADC sample cadence.
+     */
+    if ((float)interval >= 0.75f * expected_interval &&
+        (float)interval <= 1.25f * expected_interval)
     {
-      g_adc_dma_min_interval_cycles = interval;
+      g_adc_dma_interval_cycles = interval;
+      if (interval < g_adc_dma_min_interval_cycles)
+      {
+        g_adc_dma_min_interval_cycles = interval;
+      }
       g_adc_dma_measured_max_sample_rate_hz =
           ((float)(APP_ADC_BUFFER_FRAMES / 2u) *
            (float)SystemCoreClock) /
@@ -227,17 +243,15 @@ static void App_ProcessAdc(void)
     const float raw_to_voltage =
         APP_ADC_REFERENCE_V / (float)APP_ADC_FULL_SCALE;
     /*
-     * Frequency bins must use the rate at which DMA actually receives
-     * samples.  The timer-derived rate is only the trigger request.  If the
-     * ADC cannot accept every trigger, using that theoretical value creates
-     * an exact integer frequency error (the current x2 symptom).
+     * The timer rate is now deliberately below the measured ADC throughput,
+     * so every trigger is accepted and samples are uniform. Use that stable
+     * rate for analysis. A DWT callback interval is only diagnostic because
+     * debugger halt/resume can bunch pending DMA callbacks together.
      */
     const float analysis_sample_rate_hz =
-        (g_adc_dma_measured_max_sample_rate_hz > 0.0f)
-        ? g_adc_dma_measured_max_sample_rate_hz
-        : ((g_adc_stream.sample_rate_hz > 0.0f)
-           ? g_adc_stream.sample_rate_hz
-           : APP_ADC_SAMPLE_RATE_HZ);
+        (g_adc_stream.sample_rate_hz > 0.0f)
+        ? g_adc_stream.sample_rate_hz
+        : APP_ADC_SAMPLE_RATE_HZ;
     ec_signal_metrics_t pc4_metrics;
     ec_signal_metrics_t pa6_metrics;
     ec_dual_signal_result_t dual_result;
