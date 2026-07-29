@@ -8,8 +8,8 @@
 #define EC_PI_F 3.14159265358979323846f
 #define EC_TWO_PI_F (2.0f * EC_PI_F)
 #define EC_PEAK_GUARD_BINS 6u
-#define EC_HARMONIC_SEARCH_BINS 3u
 #define EC_HARMONIC_MATCH_BINS 4.0f
+#define EC_MAX_HARMONIC_ORDER 50u
 #define EC_FREQUENCY_EDGE_GUARD_BINS 4u
 #define EC_LOG_EPSILON 1.0e-20f
 
@@ -115,8 +115,7 @@ static uint8_t count_harmonic_matches(
         const int harmonic = (int)(ratio + 0.5f);
 
         if (harmonic >= 1 &&
-            harmonic <=
-                (int)EC_PERIODIC_ANALYZER_MAX_COMPONENTS &&
+            harmonic <= (int)EC_MAX_HARMONIC_ORDER &&
             fabsf(bin_position -
                   fundamental_bin * (float)harmonic) <=
                 EC_HARMONIC_MATCH_BINS) {
@@ -126,37 +125,6 @@ static uint8_t count_harmonic_matches(
         }
     }
     return matches;
-}
-
-static uint16_t strongest_bin_near(
-    const float *spectrum,
-    float target_bin,
-    uint16_t minimum_bin,
-    uint16_t maximum_bin)
-{
-    int32_t first =
-        (int32_t)floorf(target_bin) -
-        (int32_t)EC_HARMONIC_SEARCH_BINS;
-    int32_t last =
-        (int32_t)ceilf(target_bin) +
-        (int32_t)EC_HARMONIC_SEARCH_BINS;
-    uint16_t best_bin = 0u;
-    float best_amplitude = 0.0f;
-    int32_t bin;
-
-    if (first < (int32_t)minimum_bin) {
-        first = (int32_t)minimum_bin;
-    }
-    if (last > (int32_t)maximum_bin) {
-        last = (int32_t)maximum_bin;
-    }
-    for (bin = first; bin <= last; ++bin) {
-        if (spectrum[bin] > best_amplitude) {
-            best_amplitude = spectrum[bin];
-            best_bin = (uint16_t)bin;
-        }
-    }
-    return best_bin;
 }
 
 bool ec_periodic_signal_analyzer_init(
@@ -429,14 +397,22 @@ bool ec_periodic_signal_analyzer_analyze(
         uint8_t best_match_count = 0u;
         float best_matched_amplitude = 0.0f;
         float fundamental_bin_position;
+        uint16_t component_bin[
+            EC_PERIODIC_ANALYZER_MAX_COMPONENTS] =
+            {0u, 0u, 0u};
+        uint8_t component_harmonic[
+            EC_PERIODIC_ANALYZER_MAX_COMPONENTS] =
+            {0u, 0u, 0u};
+        uint8_t legal_component_count = 0u;
         uint8_t candidate;
-        uint8_t harmonic;
+        uint8_t selected_index;
 
         /*
          * The G-topic input is f0 plus one or two harmonics.  Test each
          * detected peak as f0 and prefer the one that explains the largest
-         * number of peaks at 1*f0, 2*f0 and 3*f0.  This prevents a stronger
-         * second/third harmonic from being mistaken for the fundamental.
+         * number of peaks at integer multiples of f0. The number of signal
+         * components is at most three, but their harmonic orders may be
+         * non-consecutive (for example 1*f0, 3*f0 and 4*f0).
          */
         for (candidate = 0u;
              candidate < selected_count;
@@ -473,41 +449,73 @@ bool ec_periodic_signal_analyzer_analyze(
                 selected_bin[best_fundamental_index]);
 
         /*
-         * Measure only the legal G-topic components.  Missing harmonics are
-         * omitted, while harmonic_order preserves whether a reported entry
-         * is f0, 2*f0 or 3*f0.
+         * Convert the selected spectral peaks to harmonic orders, then keep
+         * them sorted by order so components[0] remains the fundamental.
          */
-        for (harmonic = 1u;
-             harmonic <=
-                 EC_PERIODIC_ANALYZER_MAX_COMPONENTS;
-             ++harmonic) {
-            const float target_bin =
-                fundamental_bin_position *
-                (float)harmonic;
-            uint16_t bin;
+        for (selected_index = 0u;
+             selected_index < selected_count;
+             ++selected_index) {
             float bin_position;
-            float frequency_hz;
-            float peak_raw;
-            ec_periodic_component_t *component;
+            float ratio;
+            int harmonic;
+            uint8_t insert_at;
 
-            if (target_bin > (float)maximum_bin) break;
-            bin = strongest_bin_near(
-                analyzer->spectrum_peak_raw,
-                target_bin,
-                minimum_bin,
-                maximum_bin);
-            if (bin == 0u) continue;
             bin_position =
                 interpolated_bin(
+                    analyzer->spectrum_peak_raw,
+                    selected_bin[selected_index]);
+            ratio =
+                bin_position / fundamental_bin_position;
+            harmonic = (int)(ratio + 0.5f);
+            if (harmonic < 1 ||
+                harmonic > (int)EC_MAX_HARMONIC_ORDER ||
+                fabsf(bin_position -
+                      fundamental_bin_position *
+                          (float)harmonic) >
+                    EC_HARMONIC_MATCH_BINS) {
+                continue;
+            }
+
+            insert_at = legal_component_count;
+            while (insert_at > 0u &&
+                   component_harmonic[insert_at - 1u] >
+                       (uint8_t)harmonic) {
+                component_harmonic[insert_at] =
+                    component_harmonic[insert_at - 1u];
+                component_bin[insert_at] =
+                    component_bin[insert_at - 1u];
+                insert_at--;
+            }
+            component_harmonic[insert_at] =
+                (uint8_t)harmonic;
+            component_bin[insert_at] =
+                selected_bin[selected_index];
+            legal_component_count++;
+        }
+
+        for (selected_index = 0u;
+             selected_index < legal_component_count;
+             ++selected_index) {
+            const uint16_t bin = component_bin[selected_index];
+            const uint8_t harmonic =
+                component_harmonic[selected_index];
+            const float bin_position =
+                interpolated_bin(
                     analyzer->spectrum_peak_raw, bin);
-            frequency_hz =
+            const float frequency_hz =
                 bin_position * result->bin_spacing_hz;
-            peak_raw =
+            const float peak_raw =
                 project_peak_raw(
                     analyzer->samples,
                     result->mean_raw,
                     frequency_hz,
                     sample_rate_hz);
+            ec_periodic_component_t *component;
+
+            if (result->component_count >=
+                EC_PERIODIC_ANALYZER_MAX_COMPONENTS) {
+                break;
+            }
             if (harmonic != 1u &&
                 peak_raw <
                     analyzer->
@@ -516,7 +524,8 @@ bool ec_periodic_signal_analyzer_analyze(
             }
 
             component =
-                &result->components[harmonic - 1u];
+                &result->components[
+                    result->component_count];
             component->frequency_hz = frequency_hz;
             component->peak_raw = peak_raw;
             component->peak_v =
