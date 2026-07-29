@@ -23,8 +23,12 @@ typedef struct {
     float sample_rate_hz;
     float bin_spacing_hz;
     float mean_raw;
+    float sampled_vpp_raw;
+    float sampled_vpp_v;
     float vpp_raw;
     float vpp_v;
+    float sampled_true_rms_raw;
+    float sampled_true_rms_v;
     float true_rms_raw;
     float true_rms_v;
     float fundamental_hz;

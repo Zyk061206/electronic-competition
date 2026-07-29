@@ -11,6 +11,7 @@
 #define EC_HARMONIC_MATCH_BINS 4.0f
 #define EC_MAX_HARMONIC_ORDER 50u
 #define EC_FREQUENCY_EDGE_GUARD_BINS 4u
+#define EC_RECONSTRUCTION_POINTS 2048u
 #define EC_LOG_EPSILON 1.0e-20f
 
 static arm_rfft_fast_instance_f32 g_rfft_4096;
@@ -38,10 +39,13 @@ static float interpolated_bin(const float *spectrum,
     return (float)bin + offset;
 }
 
-static float project_peak_raw(const uint16_t *samples,
-                              float mean,
-                              float frequency_hz,
-                              float sample_rate_hz)
+static float project_component_raw(
+    const uint16_t *samples,
+    float mean,
+    float frequency_hz,
+    float sample_rate_hz,
+    float *component_real_raw,
+    float *component_imag_raw)
 {
     const float carrier_step =
         EC_TWO_PI_F * frequency_hz / sample_rate_hz;
@@ -88,10 +92,85 @@ static float project_peak_raw(const uint16_t *samples,
         window_imag = next_window_imag;
     }
 
-    if (window_sum <= 0.0f) return 0.0f;
-    return 2.0f *
-        sqrtf(sum_real * sum_real + sum_imag * sum_imag) /
-        window_sum;
+    if (window_sum <= 0.0f) {
+        *component_real_raw = 0.0f;
+        *component_imag_raw = 0.0f;
+        return 0.0f;
+    }
+    *component_real_raw = 2.0f * sum_real / window_sum;
+    *component_imag_raw = 2.0f * sum_imag / window_sum;
+    return sqrtf(
+        *component_real_raw * *component_real_raw +
+        *component_imag_raw * *component_imag_raw);
+}
+
+static float reconstruct_vpp_raw(
+    const ec_periodic_signal_result_t *result,
+    const float *component_real_raw,
+    const float *component_imag_raw)
+{
+    float oscillator_real[
+        EC_PERIODIC_ANALYZER_MAX_COMPONENTS];
+    float oscillator_imag[
+        EC_PERIODIC_ANALYZER_MAX_COMPONENTS];
+    float step_real[
+        EC_PERIODIC_ANALYZER_MAX_COMPONENTS];
+    float step_imag[
+        EC_PERIODIC_ANALYZER_MAX_COMPONENTS];
+    float minimum = 0.0f;
+    float maximum = 0.0f;
+    uint16_t point;
+    uint8_t component_index;
+
+    if (!result || result->component_count == 0u) {
+        return 0.0f;
+    }
+    for (component_index = 0u;
+         component_index < result->component_count;
+         ++component_index) {
+        const float step =
+            EC_TWO_PI_F *
+            (float)result->
+                components[component_index].harmonic_order /
+            (float)EC_RECONSTRUCTION_POINTS;
+
+        oscillator_real[component_index] = 1.0f;
+        oscillator_imag[component_index] = 0.0f;
+        step_real[component_index] = cosf(step);
+        step_imag[component_index] = sinf(step);
+    }
+
+    for (point = 0u;
+         point < EC_RECONSTRUCTION_POINTS;
+         ++point) {
+        float value = 0.0f;
+
+        for (component_index = 0u;
+             component_index < result->component_count;
+             ++component_index) {
+            const float next_real =
+                oscillator_real[component_index] *
+                    step_real[component_index] -
+                oscillator_imag[component_index] *
+                    step_imag[component_index];
+            const float next_imag =
+                oscillator_imag[component_index] *
+                    step_real[component_index] +
+                oscillator_real[component_index] *
+                    step_imag[component_index];
+
+            value +=
+                component_real_raw[component_index] *
+                    oscillator_real[component_index] -
+                component_imag_raw[component_index] *
+                    oscillator_imag[component_index];
+            oscillator_real[component_index] = next_real;
+            oscillator_imag[component_index] = next_imag;
+        }
+        if (point == 0u || value < minimum) minimum = value;
+        if (point == 0u || value > maximum) maximum = value;
+    }
+    return maximum - minimum;
 }
 
 static uint8_t count_harmonic_matches(
@@ -221,6 +300,12 @@ bool ec_periodic_signal_analyzer_analyze(
     uint16_t maximum_sample = 0u;
     uint16_t selected_bin[EC_PERIODIC_ANALYZER_MAX_COMPONENTS] =
         {0u, 0u, 0u};
+    float component_real_raw[
+        EC_PERIODIC_ANALYZER_MAX_COMPONENTS] =
+        {0.0f, 0.0f, 0.0f};
+    float component_imag_raw[
+        EC_PERIODIC_ANALYZER_MAX_COMPONENTS] =
+        {0.0f, 0.0f, 0.0f};
     uint8_t selected_count = 0u;
     size_t index;
 
@@ -246,10 +331,13 @@ bool ec_periodic_signal_analyzer_analyze(
     }
     result->mean_raw =
         (float)sum / (float)EC_PERIODIC_ANALYZER_FFT_SIZE;
-    result->vpp_raw =
+    result->sampled_vpp_raw =
         (float)((uint32_t)maximum_sample -
                 (uint32_t)minimum_sample);
-    result->vpp_v = result->vpp_raw * raw_to_volts;
+    result->sampled_vpp_v =
+        result->sampled_vpp_raw * raw_to_volts;
+    result->vpp_raw = result->sampled_vpp_raw;
+    result->vpp_v = result->sampled_vpp_v;
 
     window_step_real = cosf(
         EC_TWO_PI_F /
@@ -277,11 +365,15 @@ bool ec_periodic_signal_analyzer_analyze(
         window_real = next_window_real;
         window_imag = next_window_imag;
     }
-    result->true_rms_raw =
+    result->sampled_true_rms_raw =
         sqrtf(square_sum /
               (float)EC_PERIODIC_ANALYZER_FFT_SIZE);
+    result->sampled_true_rms_v =
+        result->sampled_true_rms_raw * raw_to_volts;
+    result->true_rms_raw =
+        result->sampled_true_rms_raw;
     result->true_rms_v =
-        result->true_rms_raw * raw_to_volts;
+        result->sampled_true_rms_v;
 
     arm_rfft_fast_f32(&g_rfft_4096,
                       analyzer->fft_real,
@@ -504,12 +596,16 @@ bool ec_periodic_signal_analyzer_analyze(
                     analyzer->spectrum_peak_raw, bin);
             const float frequency_hz =
                 bin_position * result->bin_spacing_hz;
+            float projected_real_raw;
+            float projected_imag_raw;
             const float peak_raw =
-                project_peak_raw(
+                project_component_raw(
                     analyzer->samples,
                     result->mean_raw,
                     frequency_hz,
-                    sample_rate_hz);
+                    sample_rate_hz,
+                    &projected_real_raw,
+                    &projected_imag_raw);
             ec_periodic_component_t *component;
 
             if (result->component_count >=
@@ -532,11 +628,37 @@ bool ec_periodic_signal_analyzer_analyze(
                 peak_raw * raw_to_volts;
             component->fft_bin = bin;
             component->harmonic_order = harmonic;
+            component_real_raw[result->component_count] =
+                projected_real_raw;
+            component_imag_raw[result->component_count] =
+                projected_imag_raw;
             result->component_count++;
         }
     }
 
     if (result->component_count > 0u) {
+        float component_square_sum = 0.0f;
+        uint8_t component_index;
+
+        result->vpp_raw =
+            reconstruct_vpp_raw(
+                result,
+                component_real_raw,
+                component_imag_raw);
+        result->vpp_v =
+            result->vpp_raw * raw_to_volts;
+        for (component_index = 0u;
+             component_index < result->component_count;
+             ++component_index) {
+            const float peak_raw =
+                result->
+                    components[component_index].peak_raw;
+            component_square_sum += peak_raw * peak_raw;
+        }
+        result->true_rms_raw =
+            sqrtf(0.5f * component_square_sum);
+        result->true_rms_v =
+            result->true_rms_raw * raw_to_volts;
         result->fundamental_hz =
             result->components[0u].frequency_hz;
         result->valid = true;
