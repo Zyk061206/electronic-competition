@@ -11,6 +11,7 @@
 #define EC_HARMONIC_MATCH_BINS 4.0f
 #define EC_MAX_HARMONIC_ORDER 50u
 #define EC_FREQUENCY_EDGE_GUARD_BINS 4u
+#define EC_COMPONENT_ENERGY_RADIUS_BINS 4u
 #define EC_RECONSTRUCTION_POINTS 2048u
 #define EC_LOG_EPSILON 1.0e-20f
 
@@ -102,6 +103,36 @@ static float project_component_raw(
     return sqrtf(
         *component_real_raw * *component_real_raw +
         *component_imag_raw * *component_imag_raw);
+}
+
+static float integrated_peak_raw(
+    const float *spectrum,
+    uint16_t center_bin,
+    float window_energy_factor)
+{
+    int32_t first =
+        (int32_t)center_bin -
+        (int32_t)EC_COMPONENT_ENERGY_RADIUS_BINS;
+    int32_t last =
+        (int32_t)center_bin +
+        (int32_t)EC_COMPONENT_ENERGY_RADIUS_BINS;
+    float square_sum = 0.0f;
+    int32_t bin;
+
+    if (!spectrum || window_energy_factor <= 0.0f) {
+        return 0.0f;
+    }
+    if (first < 1) first = 1;
+    if (last >
+        (int32_t)EC_PERIODIC_ANALYZER_SPECTRUM_BINS - 2) {
+        last =
+            (int32_t)EC_PERIODIC_ANALYZER_SPECTRUM_BINS - 2;
+    }
+    for (bin = first; bin <= last; ++bin) {
+        const float magnitude = spectrum[bin];
+        square_sum += magnitude * magnitude;
+    }
+    return sqrtf(square_sum / window_energy_factor);
 }
 
 static float reconstruct_vpp_raw(
@@ -289,6 +320,8 @@ bool ec_periodic_signal_analyzer_analyze(
     uint64_t sum = 0u;
     float square_sum = 0.0f;
     float window_sum = 0.0f;
+    float window_square_sum = 0.0f;
+    float window_energy_factor;
     float window_real = 1.0f;
     float window_imag = 0.0f;
     float window_step_real;
@@ -362,6 +395,7 @@ bool ec_periodic_signal_analyzer_analyze(
         square_sum += centered * centered;
         analyzer->fft_real[index] = centered * window;
         window_sum += window;
+        window_square_sum += window * window;
         window_real = next_window_real;
         window_imag = next_window_imag;
     }
@@ -402,6 +436,12 @@ bool ec_periodic_signal_analyzer_analyze(
         (window_sum > 0.0f)
             ? fabsf(analyzer->fft_imag[1u]) / window_sum
             : 0.0f;
+    window_energy_factor =
+        (window_sum > 0.0f)
+        ? (float)EC_PERIODIC_ANALYZER_FFT_SIZE *
+            window_square_sum /
+            (window_sum * window_sum)
+        : 1.0f;
 
     /*
      * Include a few bins beyond the nominal limits. A legal component
@@ -598,7 +638,10 @@ bool ec_periodic_signal_analyzer_analyze(
                 bin_position * result->bin_spacing_hz;
             float projected_real_raw;
             float projected_imag_raw;
-            const float peak_raw =
+            float peak_raw;
+            float projected_peak_raw;
+            float projection_scale;
+            projected_peak_raw =
                 project_component_raw(
                     analyzer->samples,
                     result->mean_raw,
@@ -606,6 +649,23 @@ bool ec_periodic_signal_analyzer_analyze(
                     sample_rate_hz,
                     &projected_real_raw,
                     &projected_imag_raw);
+            peak_raw =
+                integrated_peak_raw(
+                    analyzer->spectrum_peak_raw,
+                    bin,
+                    window_energy_factor);
+            if (peak_raw <= 0.0f) {
+                peak_raw = projected_peak_raw;
+            }
+            if (projected_peak_raw > EC_LOG_EPSILON) {
+                projection_scale =
+                    peak_raw / projected_peak_raw;
+                projected_real_raw *= projection_scale;
+                projected_imag_raw *= projection_scale;
+            } else {
+                projected_real_raw = peak_raw;
+                projected_imag_raw = 0.0f;
+            }
             ec_periodic_component_t *component;
 
             if (result->component_count >=
