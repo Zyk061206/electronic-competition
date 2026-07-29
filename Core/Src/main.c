@@ -99,6 +99,11 @@ volatile uint32_t g_adc_start_status = 0u;
 volatile uint32_t g_adc_first_packed = 0u;
 volatile uint32_t g_adc_dual_ccr = 0u;
 volatile float g_adc_analysis_sample_rate_hz = 0.0f;
+volatile uint32_t g_adc_dma_callback_count = 0u;
+volatile uint32_t g_adc_dma_interval_cycles = 0u;
+volatile uint32_t g_adc_dma_min_interval_cycles = UINT32_MAX;
+volatile float g_adc_dma_measured_max_sample_rate_hz = 0.0f;
+static uint32_t g_adc_dma_previous_callback_cycle = 0u;
 
 volatile float g_pc4_min_v = 0.0f;
 volatile float g_pc4_max_v = 0.0f;
@@ -144,11 +149,42 @@ static void MX_TIM3_Init(void);
 static void MX_UART7_Init(void);
 /* USER CODE BEGIN PFP */
 static void App_ProcessAdc(void);
+static void App_RecordAdcDmaTiming(ADC_HandleTypeDef *hadc);
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static void App_RecordAdcDmaTiming(ADC_HandleTypeDef *hadc)
+{
+  uint32_t now;
+  uint32_t interval;
+
+  if (hadc != g_adc_stream.master ||
+      (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0u)
+  {
+    return;
+  }
+
+  now = DWT->CYCCNT;
+  if (g_adc_dma_callback_count > 0u)
+  {
+    interval = now - g_adc_dma_previous_callback_cycle;
+    g_adc_dma_interval_cycles = interval;
+    if (interval > 0u &&
+        interval < g_adc_dma_min_interval_cycles)
+    {
+      g_adc_dma_min_interval_cycles = interval;
+      g_adc_dma_measured_max_sample_rate_hz =
+          ((float)(APP_ADC_BUFFER_FRAMES / 2u) *
+           (float)SystemCoreClock) /
+          (float)interval;
+    }
+  }
+  g_adc_dma_previous_callback_cycle = now;
+  g_adc_dma_callback_count++;
+}
+
 static void App_ProcessAdc(void)
 {
   const uint32_t *packed_frames;
@@ -384,6 +420,9 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->CYCCNT = 0u;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
   /* USER CODE END Init */
 
@@ -844,11 +883,13 @@ static void MX_GPIO_Init(void)
 /* USER CODE BEGIN 4 */
 void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)
 {
+  App_RecordAdcDmaTiming(hadc);
   ec_stm32h7_dual_adc_dma_half_callback(&g_adc_stream, hadc);
 }
 
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
+  App_RecordAdcDmaTiming(hadc);
   ec_stm32h7_dual_adc_dma_full_callback(&g_adc_stream, hadc);
 }
 

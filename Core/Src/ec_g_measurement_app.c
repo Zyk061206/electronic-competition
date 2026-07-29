@@ -52,6 +52,7 @@ bool ec_g_measurement_app_process_interleaved_u16(
     float sample_rate_hz)
 {
     ec_g_measurement_app_t *app = &g_g_measurement_app;
+    ec_periodic_signal_result_t next_result;
     uint32_t start_tick;
     uint32_t elapsed;
 
@@ -79,7 +80,7 @@ bool ec_g_measurement_app_process_interleaved_u16(
             &app->analyzer,
             sample_rate_hz,
             app->raw_to_input_volts,
-            &app->result)) {
+            &next_result)) {
         app->analysis_error_count++;
         ec_periodic_signal_analyzer_reset_capture(
             &app->analyzer);
@@ -87,6 +88,12 @@ bool ec_g_measurement_app_process_interleaved_u16(
             app->adc_stream);
         return false;
     }
+    /*
+     * Publish only a fully calculated result.  The FFT takes much longer
+     * than this structure copy, so debugger expressions no longer spend
+     * most of their time observing a half-cleared result.
+     */
+    app->result = next_result;
     elapsed = HAL_GetTick() - start_tick;
     app->last_analysis_time_ms = elapsed;
     if (elapsed > app->maximum_analysis_time_ms) {
