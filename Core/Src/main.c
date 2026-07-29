@@ -45,12 +45,13 @@
 #define APP_ADC_FULL_SCALE       65535u
 /*
  * G topic target: about 2 MS/s so a 4096-point FFT has <500 Hz bin spacing.
- * The timer input clock below was calibrated on this board. The timer module
- * records the exact realizable sample rate after integer PSC/ARR division;
- * all frequency analysis uses that actual value rather than this request.
+ * DMA timing on this board shows that TIM3 produces about 100 MHz worth of
+ * update counts.  Use the effective trigger clock here so a 2 MS/s request
+ * selects ARR=49 instead of ARR=99. Frequency analysis still uses the
+ * DWT-measured sample cadence and is not tied to this nominal value.
  */
 #define APP_ADC_SAMPLE_RATE_HZ   2000000.0f
-#define APP_TIM3_EFFECTIVE_CLOCK_HZ 200557520u
+#define APP_TIM3_EFFECTIVE_CLOCK_HZ 100000000u
 #define APP_ADC_FREQ_MIN_P2P     128.0f
 #define APP_DUAL_MIN_RMS_RAW     64.0f
 #define APP_DISPLAY_FILTER_ALPHA 0.10f
@@ -100,6 +101,8 @@ volatile uint32_t g_adc_first_packed = 0u;
 volatile uint32_t g_adc_dual_ccr = 0u;
 volatile uint32_t g_adc_kernel_clock_hz = 0u;
 volatile uint32_t g_adc_clock_hz = 0u;
+volatile uint32_t g_tim3_prescaler = 0u;
+volatile uint32_t g_tim3_autoreload = 0u;
 volatile float g_adc_analysis_sample_rate_hz = 0.0f;
 volatile uint32_t g_adc_dma_callback_count = 0u;
 volatile uint32_t g_adc_dma_interval_cycles = 0u;
@@ -522,6 +525,8 @@ int main(void)
     g_adc_start_status = 0xE6u;
     Error_Handler();
   }
+  g_tim3_prescaler = TIM3->PSC;
+  g_tim3_autoreload = TIM3->ARR;
 
   if (!ec_stm32h7_dual_adc_dma_start(&g_adc_stream))
   {
