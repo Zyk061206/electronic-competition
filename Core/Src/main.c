@@ -40,7 +40,14 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define APP_ADC_CHANNEL_COUNT    2u
-#define APP_ADC_BUFFER_FRAMES    1024u
+/*
+ * Each DMA half contains one complete 4096-frame FFT capture.  A smaller
+ * half-buffer forced the foreground task to concatenate blocks separated by
+ * many dropped DMA intervals while the previous FFT was running.  Those
+ * phase discontinuities preserved time-domain RMS/Vpp but corrupted the FFT
+ * amplitude in a frequency-dependent way.
+ */
+#define APP_ADC_BUFFER_FRAMES    8192u
 #define APP_ADC_REFERENCE_V      3.15f
 #define APP_ADC_FULL_SCALE       65535u
 /*
@@ -253,10 +260,42 @@ static void App_ProcessAdc(void)
     if (ec_signal_hmi_current_page(&g_signal_hmi) ==
             EC_SIGNAL_HMI_PAGE_G_WAVEFORM)
     {
-      (void)ec_g_measurement_app_process_interleaved_u16(
+      const bool completed =
+          ec_g_measurement_app_process_interleaved_u16(
           samples,
           frame_count,
           analysis_sample_rate_hz);
+
+      /*
+       * process_interleaved_u16() copies the selected channel before the DMA
+       * can wrap, then performs the relatively long FFT on that private
+       * snapshot. Do not run the legacy dual-channel analysis on the DMA
+       * pointer afterwards: by then the circular DMA may already be writing
+       * this half again.
+       */
+      if (completed && g_g_measurement_app.result.valid)
+      {
+        g_adc_pc4_raw = g_g_measurement_app.result.mean_raw;
+        g_adc_pc4_v =
+            g_g_measurement_app.result.mean_raw * raw_to_voltage;
+        g_pc4_vpp = g_g_measurement_app.result.vpp_v;
+        g_pc4_ac_rms_v =
+            g_g_measurement_app.result.true_rms_v;
+        g_pc4_frequency_hz =
+            g_g_measurement_app.result.fundamental_hz;
+        g_pc4_frequency_valid = 1u;
+      }
+      else if (completed)
+      {
+        g_pc4_frequency_valid = 0u;
+      }
+
+      g_adc_last_half = half_index;
+      g_adc_block_count++;
+      g_adc_dropped_half_count =
+          g_adc_stream.dropped_half_count;
+      g_adc_error_count = g_adc_stream.error_count;
+      return;
     }
 
     if ((frame_count > 0u) &&
