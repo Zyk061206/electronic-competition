@@ -247,7 +247,7 @@ void ec_g_waveform_hmi_service(void)
             view->measurement->completed_analysis_count;
         view->force_redraw = false;
         (void)prepare_snapshot(view);
-        view->line_index = 1u;
+        view->point_index = 0u;
         view->text_index = 0u;
         view->state = EC_G_WAVEFORM_CLEAR;
     }
@@ -258,26 +258,25 @@ void ec_g_waveform_hmi_service(void)
 
     case EC_G_WAVEFORM_CLEAR:
         if (ec_signal_hmi_clear_sweep_curve(view->display)) {
-            view->state = EC_G_WAVEFORM_DRAW_LINES;
+            view->state = EC_G_WAVEFORM_ADD_POINTS;
         } else {
             view->command_retry_count++;
         }
         break;
 
-    case EC_G_WAVEFORM_DRAW_LINES:
-        if (view->line_index >=
+    case EC_G_WAVEFORM_ADD_POINTS:
+        if (view->point_index >=
             EC_G_WAVEFORM_SCREEN_WIDTH) {
             view->state = EC_G_WAVEFORM_WRITE_TEXT;
             break;
         }
-        if (ec_signal_hmi_draw_sweep_line(
+        if (ec_signal_hmi_add_sweep_point(
                 view->display,
-                (uint16_t)(view->line_index - 1u),
-                view->y[view->line_index - 1u],
-                view->line_index,
-                view->y[view->line_index],
-                65535u)) {
-            view->line_index++;
+                (uint8_t)(255u -
+                    (uint32_t)view->y[view->point_index] *
+                        255u /
+                        (EC_G_WAVEFORM_SCREEN_HEIGHT - 1u)))) {
+            view->point_index++;
         } else {
             view->command_retry_count++;
         }

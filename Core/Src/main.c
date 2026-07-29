@@ -22,7 +22,6 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "ec_adc_multichannel.h"
-#include "ec_board_ad9850.h"
 #include "ec_dual_signal_analysis.h"
 #include "ec_g_measurement_app.h"
 #include "ec_g_waveform_hmi.h"
@@ -57,7 +56,6 @@
 #define APP_DISPLAY_FILTER_ALPHA 0.10f
 #define APP_HMI_REFRESH_MS       500u
 #define APP_ADC_VREF_SETTLE_MS   1000u
-#define APP_DDS_TEST_FREQUENCY_HZ 1000.0
 
 /* USER CODE END PD */
 
@@ -407,17 +405,6 @@ int main(void)
   MX_TIM3_Init();
   MX_UART7_Init();
   /* USER CODE BEGIN 2 */
-  /*
-   * AD9850 board wiring:
-   * PA2=RESET, PC5=W_CLK, PB0=FQ_UD, PB1=serial DATA.
-   * Start at 1 kHz only as a hardware-template self-test.
-   */
-  if (!ec_board_ad9850_start(APP_DDS_TEST_FREQUENCY_HZ, 0u))
-  {
-    g_adc_start_status = 0xE4u;
-    Error_Handler();
-  }
-
   /*
    * 本板VREF+上电后存在可测的建立过程。RM0433建议VREF+变化超过10%后
    * 重新校准ADC，因此应等待参考电压稳定，再由采集模块执行完整校准。
@@ -839,7 +826,6 @@ static void MX_DMA_Init(void)
   */
 static void MX_GPIO_Init(void)
 {
-  GPIO_InitTypeDef GPIO_InitStruct = {0};
   /* USER CODE BEGIN MX_GPIO_Init_1 */
 
   /* USER CODE END MX_GPIO_Init_1 */
@@ -848,38 +834,7 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOH_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOC_CLK_ENABLE();
-  __HAL_RCC_GPIOB_CLK_ENABLE();
   __HAL_RCC_GPIOE_CLK_ENABLE();
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(DDS_RST_GPIO_Port, DDS_RST_Pin, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(DDS_CLK_GPIO_Port, DDS_CLK_Pin, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, DDS_FQ_UD_Pin|DDS_D7_Pin, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin : DDS_RST_Pin */
-  GPIO_InitStruct.Pin = DDS_RST_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(DDS_RST_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : DDS_CLK_Pin */
-  GPIO_InitStruct.Pin = DDS_CLK_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(DDS_CLK_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pins : DDS_FQ_UD_Pin DDS_D7_Pin */
-  GPIO_InitStruct.Pin = DDS_FQ_UD_Pin|DDS_D7_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 

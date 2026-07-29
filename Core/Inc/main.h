@@ -57,15 +57,6 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define DDS_RST_Pin GPIO_PIN_2
-#define DDS_RST_GPIO_Port GPIOA
-#define DDS_CLK_Pin GPIO_PIN_5
-#define DDS_CLK_GPIO_Port GPIOC
-#define DDS_FQ_UD_Pin GPIO_PIN_0
-#define DDS_FQ_UD_GPIO_Port GPIOB
-#define DDS_D7_Pin GPIO_PIN_1
-#define DDS_D7_GPIO_Port GPIOB
-
 /* USER CODE BEGIN Private defines */
 
 /* USER CODE END Private defines */
