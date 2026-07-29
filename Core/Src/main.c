@@ -49,11 +49,11 @@
  */
 #define APP_ADC_BUFFER_FRAMES    8192u
 /*
- * Board VREF+ measured at 2.90 V in the current competition setup.
+ * Board VREF+ measured at 3.30 V with the final independent 5 V supply.
  * All ADC voltage and spectrum-amplitude results are input-referred through
- * this value, so it must track the actual VREF+ rather than nominal 3.3 V.
+ * this value, so it must track the actual VREF+ rather than USB-only power.
  */
-#define APP_ADC_REFERENCE_V      2.90f
+#define APP_ADC_REFERENCE_V      3.30f
 #define APP_ADC_FULL_SCALE       65535u
 /*
  * Board measurements show that this generated RCC/TIM3 configuration counts
