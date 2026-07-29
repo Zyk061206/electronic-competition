@@ -59,6 +59,12 @@
  */
 #define APP_ADC_SAMPLE_RATE_HZ   1333333.0f
 #define APP_TIM3_EFFECTIVE_CLOCK_HZ 100000000u
+/*
+ * The timer clock is derived from the board's HSI. A four-point calibration
+ * against 50/100/300/500 kHz references showed a stable -0.237 % frequency
+ * scale error. Correct the effective sample cadence without changing ARR.
+ */
+#define APP_ADC_FREQUENCY_CALIBRATION 1.00236984f
 #define APP_ADC_FREQ_MIN_P2P     128.0f
 #define APP_DUAL_MIN_RMS_RAW     64.0f
 #define APP_DISPLAY_FILTER_ALPHA 0.10f
@@ -250,8 +256,10 @@ static void App_ProcessAdc(void)
      */
     const float analysis_sample_rate_hz =
         (g_adc_stream.sample_rate_hz > 0.0f)
-        ? g_adc_stream.sample_rate_hz
-        : APP_ADC_SAMPLE_RATE_HZ;
+        ? g_adc_stream.sample_rate_hz *
+            APP_ADC_FREQUENCY_CALIBRATION
+        : APP_ADC_SAMPLE_RATE_HZ *
+            APP_ADC_FREQUENCY_CALIBRATION;
     ec_signal_metrics_t pc4_metrics;
     ec_signal_metrics_t pa6_metrics;
     ec_dual_signal_result_t dual_result;
