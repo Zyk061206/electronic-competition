@@ -214,10 +214,18 @@ static void App_ProcessAdc(void)
     float common_frequency_hz;
     const float raw_to_voltage =
         APP_ADC_REFERENCE_V / (float)APP_ADC_FULL_SCALE;
+    /*
+     * Frequency bins must use the rate at which DMA actually receives
+     * samples.  The timer-derived rate is only the trigger request.  If the
+     * ADC cannot accept every trigger, using that theoretical value creates
+     * an exact integer frequency error (the current x2 symptom).
+     */
     const float analysis_sample_rate_hz =
-        (g_adc_stream.sample_rate_hz > 0.0f)
-        ? g_adc_stream.sample_rate_hz
-        : APP_ADC_SAMPLE_RATE_HZ;
+        (g_adc_dma_measured_max_sample_rate_hz > 0.0f)
+        ? g_adc_dma_measured_max_sample_rate_hz
+        : ((g_adc_stream.sample_rate_hz > 0.0f)
+           ? g_adc_stream.sample_rate_hz
+           : APP_ADC_SAMPLE_RATE_HZ);
     ec_signal_metrics_t pc4_metrics;
     ec_signal_metrics_t pa6_metrics;
     ec_dual_signal_result_t dual_result;

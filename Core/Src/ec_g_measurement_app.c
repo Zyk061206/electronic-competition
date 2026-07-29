@@ -71,10 +71,12 @@ bool ec_g_measurement_app_process_interleaved_u16(
         return false;
     }
 
-    if (!ec_stm32h7_dual_adc_dma_pause_trigger(
-            app->adc_stream)) {
-        app->analysis_error_count++;
-    }
+    /*
+     * The analyzer owns a complete 4096-sample snapshot.  Keep ADC/DMA
+     * running while that snapshot is transformed, like a ping-pong
+     * acquisition pipeline.  New DMA blocks may replace an unprocessed
+     * half, but they cannot modify analyzer.samples[] during the FFT.
+     */
     start_tick = HAL_GetTick();
     if (!ec_periodic_signal_analyzer_analyze(
             &app->analyzer,
@@ -84,8 +86,6 @@ bool ec_g_measurement_app_process_interleaved_u16(
         app->analysis_error_count++;
         ec_periodic_signal_analyzer_reset_capture(
             &app->analyzer);
-        (void)ec_stm32h7_dual_adc_dma_resume_trigger(
-            app->adc_stream);
         return false;
     }
     /*
@@ -100,10 +100,6 @@ bool ec_g_measurement_app_process_interleaved_u16(
         app->maximum_analysis_time_ms = elapsed;
     }
     app->completed_analysis_count++;
-    if (!ec_stm32h7_dual_adc_dma_resume_trigger(
-            app->adc_stream)) {
-        app->analysis_error_count++;
-    }
     return true;
 }
 
