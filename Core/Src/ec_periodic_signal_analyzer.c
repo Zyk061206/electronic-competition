@@ -474,6 +474,12 @@ bool ec_periodic_signal_analyzer_analyze(
 
             if (match_count > best_match_count ||
                 (match_count == best_match_count &&
+                 match_count >= 2u &&
+                 selected_bin[candidate] <
+                     selected_bin[
+                         best_fundamental_index]) ||
+                (match_count == best_match_count &&
+                 match_count < 2u &&
                  matched_amplitude >
                      best_matched_amplitude)) {
                 best_fundamental_index = candidate;
