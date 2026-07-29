@@ -38,6 +38,7 @@ void ec_hmi_reset_parser(ec_hmi_t *hmi)
     hmi->pause_requested = 0u;
     hmi->b0_requested = 0u;
     hmi->b1_requested = 0u;
+    hmi->b2_requested = 0u;
     hmi->back_requested = 0u;
     leave_critical(primask);
 }
@@ -57,6 +58,9 @@ static void set_line_command(ec_hmi_t *hmi)
     } else if (strcmp((const char *)hmi->rx_line, "b1") == 0) {
         hmi->b1_requested = 1u;
         hmi->b1_event_count++;
+    } else if (strcmp((const char *)hmi->rx_line, "b2") == 0) {
+        hmi->b2_requested = 1u;
+        hmi->b2_event_count++;
     } else if (strcmp((const char *)hmi->rx_line, "back") == 0) {
         hmi->back_requested = 1u;
         hmi->back_event_count++;
@@ -87,6 +91,12 @@ static void feed_byte(ec_hmi_t *hmi, uint8_t byte)
         if (byte == 0x31u) {
             hmi->b1_requested = 1u;
             hmi->b1_event_count++;
+            hmi->binary_command = 0u;
+            return;
+        }
+        if (byte == 0x32u) {
+            hmi->b2_requested = 1u;
+            hmi->b2_event_count++;
             hmi->binary_command = 0u;
             return;
         }
@@ -127,7 +137,8 @@ static void feed_byte(ec_hmi_t *hmi, uint8_t byte)
          memcmp(hmi->rx_line, "back", 4u) == 0) ||
         (hmi->rx_length == 2u &&
          (memcmp(hmi->rx_line, "b0", 2u) == 0 ||
-          memcmp(hmi->rx_line, "b1", 2u) == 0))) {
+          memcmp(hmi->rx_line, "b1", 2u) == 0 ||
+          memcmp(hmi->rx_line, "b2", 2u) == 0))) {
         set_line_command(hmi);
     }
 }
@@ -346,6 +357,11 @@ bool ec_hmi_take_b0_request(ec_hmi_t *hmi)
 bool ec_hmi_take_b1_request(ec_hmi_t *hmi)
 {
     return hmi ? take_flag(&hmi->b1_requested) : false;
+}
+
+bool ec_hmi_take_b2_request(ec_hmi_t *hmi)
+{
+    return hmi ? take_flag(&hmi->b2_requested) : false;
 }
 
 bool ec_hmi_take_back_request(ec_hmi_t *hmi)

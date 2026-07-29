@@ -23,9 +23,9 @@
 /* USER CODE BEGIN Includes */
 #include "ec_adc_multichannel.h"
 #include "ec_board_ad9850.h"
-#include "ec_dds_sweep_demo.h"
 #include "ec_dual_signal_analysis.h"
 #include "ec_g_measurement_app.h"
+#include "ec_g_waveform_hmi.h"
 #include "ec_measurement_filter.h"
 #include "ec_signal_hmi.h"
 #include "ec_signal_metrics.h"
@@ -200,11 +200,11 @@ static void App_ProcessAdc(void)
 
     /*
      * G-topic analyzer currently uses the PC4/ADC1 sample from the existing
-     * simultaneous dual-ADC stream. It runs only on the home page so the
-     * legacy phase and sweep demonstrations remain independently testable.
+     * simultaneous dual-ADC stream. Page 2 is the dedicated G-topic
+     * waveform and spectrum page.
      */
     if (ec_signal_hmi_current_page(&g_signal_hmi) ==
-            EC_SIGNAL_HMI_PAGE_MENU)
+            EC_SIGNAL_HMI_PAGE_G_WAVEFORM)
     {
       (void)ec_g_measurement_app_process_interleaved_u16(
           samples,
@@ -212,16 +212,7 @@ static void App_ProcessAdc(void)
           analysis_sample_rate_hz);
     }
 
-    if (ec_dds_sweep_demo_process_adc_block(
-            packed_frames,
-            frame_count,
-            analysis_sample_rate_hz,
-            half_index))
-    {
-      g_adc_last_half = half_index;
-      g_adc_block_count++;
-    }
-    else if ((frame_count > 0u) &&
+    if ((frame_count > 0u) &&
         ec_adc_channel_mean_u16(samples,
                                 frame_count,
                                 APP_ADC_CHANNEL_COUNT,
@@ -450,16 +441,6 @@ int main(void)
     Error_Handler();
   }
 
-  if (!ec_dds_sweep_demo_init(
-          &g_signal_hmi,
-          &g_adc_stream,
-          APP_TIM3_EFFECTIVE_CLOCK_HZ,
-          APP_ADC_SAMPLE_RATE_HZ))
-  {
-    g_adc_start_status = 0xE5u;
-    Error_Handler();
-  }
-
   if (!ec_stm32h7_dual_adc_dma_bind(
           &g_adc_stream,
           &hadc1,
@@ -481,6 +462,14 @@ int main(void)
           &g_adc_stream))
   {
     g_adc_start_status = 0xE7u;
+    Error_Handler();
+  }
+
+  if (!ec_g_waveform_hmi_init(
+          &g_signal_hmi,
+          &g_g_measurement_app))
+  {
+    g_adc_start_status = 0xE5u;
     Error_Handler();
   }
 
@@ -512,10 +501,10 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
     ec_signal_hmi_service(&g_signal_hmi);
-    ec_dds_sweep_demo_service();
+    ec_g_waveform_hmi_service();
     App_ProcessAdc();
     ec_signal_hmi_service(&g_signal_hmi);
-    ec_dds_sweep_demo_service();
+    ec_g_waveform_hmi_service();
   }
   /* USER CODE END 3 */
 }

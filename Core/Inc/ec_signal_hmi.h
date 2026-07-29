@@ -5,7 +5,8 @@
 
 #define EC_SIGNAL_HMI_PAGE_MENU         0u
 #define EC_SIGNAL_HMI_PAGE_MEASUREMENT  1u
-#define EC_SIGNAL_HMI_PAGE_SWEEP        2u
+#define EC_SIGNAL_HMI_PAGE_G_WAVEFORM   2u
+#define EC_SIGNAL_HMI_PAGE_SWEEP EC_SIGNAL_HMI_PAGE_G_WAVEFORM
 #define EC_SIGNAL_HMI_SWEEP_TEXT_COUNT  9u
 
 /*
@@ -33,6 +34,7 @@ typedef struct {
     bool measurement_valid;
     bool page1_force_refresh;
     bool page2_clear_pending;
+    volatile uint8_t waveform_period_request;
     bool initialized;
 } ec_signal_hmi_t;
 
@@ -60,6 +62,9 @@ void ec_signal_hmi_service(ec_signal_hmi_t *display);
 
 uint8_t ec_signal_hmi_current_page(
     const ec_signal_hmi_t *display);
+bool ec_signal_hmi_take_waveform_period_request(
+    ec_signal_hmi_t *display,
+    uint8_t *period_count);
 
 /*
  * Page-2 interfaces for the later sweep state machine.

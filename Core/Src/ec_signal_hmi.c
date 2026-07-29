@@ -240,6 +240,7 @@ bool ec_signal_hmi_init(ec_signal_hmi_t *display,
     display->measurement_valid = false;
     display->transition_phase =
         EC_SIGNAL_HMI_TRANSITION_IDLE;
+    display->waveform_period_request = 0u;
     display->initialized = true;
 
     enter_page(display, EC_SIGNAL_HMI_PAGE_MENU, HAL_GetTick());
@@ -349,8 +350,24 @@ static void handle_page_commands(ec_signal_hmi_t *display,
     }
 
     if (ec_hmi_take_b1_request(&display->hmi)) {
-        start_page_rebuild(
-            display, EC_SIGNAL_HMI_PAGE_SWEEP);
+        if (display->current_page ==
+                EC_SIGNAL_HMI_PAGE_G_WAVEFORM &&
+            display->transition_phase ==
+                EC_SIGNAL_HMI_TRANSITION_IDLE) {
+            display->waveform_period_request = 1u;
+        } else if (display->current_page ==
+                       EC_SIGNAL_HMI_PAGE_MENU) {
+            start_page_rebuild(
+                display, EC_SIGNAL_HMI_PAGE_G_WAVEFORM);
+        }
+    }
+
+    if (ec_hmi_take_b2_request(&display->hmi) &&
+        display->current_page ==
+            EC_SIGNAL_HMI_PAGE_G_WAVEFORM &&
+        display->transition_phase ==
+            EC_SIGNAL_HMI_TRANSITION_IDLE) {
+        display->waveform_period_request = 3u;
     }
 
     if (ec_hmi_take_back_request(&display->hmi)) {
@@ -424,6 +441,24 @@ uint8_t ec_signal_hmi_current_page(
         return EC_SIGNAL_HMI_PAGE_MENU;
     }
     return display->current_page;
+}
+
+bool ec_signal_hmi_take_waveform_period_request(
+    ec_signal_hmi_t *display,
+    uint8_t *period_count)
+{
+    uint32_t primask;
+    uint8_t requested;
+
+    if (!display || !period_count) return false;
+    primask = __get_PRIMASK();
+    __disable_irq();
+    requested = display->waveform_period_request;
+    display->waveform_period_request = 0u;
+    if (primask == 0u) __enable_irq();
+    if (requested != 1u && requested != 3u) return false;
+    *period_count = requested;
+    return true;
 }
 
 bool ec_signal_hmi_set_sweep_text(ec_signal_hmi_t *display,

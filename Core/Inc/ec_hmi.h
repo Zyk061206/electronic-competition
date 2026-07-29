@@ -26,6 +26,7 @@ typedef struct {
     volatile uint32_t start_event_count;
     volatile uint32_t b0_event_count;
     volatile uint32_t b1_event_count;
+    volatile uint32_t b2_event_count;
     volatile uint32_t back_event_count;
 
     uint8_t rx_byte;
@@ -38,6 +39,7 @@ typedef struct {
     volatile uint8_t pause_requested;
     volatile uint8_t b0_requested;
     volatile uint8_t b1_requested;
+    volatile uint8_t b2_requested;
     volatile uint8_t back_requested;
 } ec_hmi_t;
 
@@ -72,6 +74,7 @@ bool ec_hmi_take_start_request(ec_hmi_t *hmi);
 bool ec_hmi_take_pause_request(ec_hmi_t *hmi);
 bool ec_hmi_take_b0_request(ec_hmi_t *hmi);
 bool ec_hmi_take_b1_request(ec_hmi_t *hmi);
+bool ec_hmi_take_b2_request(ec_hmi_t *hmi);
 bool ec_hmi_take_back_request(ec_hmi_t *hmi);
 
 #endif
