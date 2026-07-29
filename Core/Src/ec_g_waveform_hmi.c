@@ -32,7 +32,6 @@ static void format_mv(char *destination,
 static void format_component(
     char *destination,
     size_t size,
-    uint8_t number,
     const ec_periodic_component_t *component)
 {
     const uint32_t frequency_x10 =
@@ -43,7 +42,7 @@ static void format_component(
     (void)snprintf(
         destination, size,
         "U%u=%lu.%lumV@%lu.%luk",
-        (unsigned int)number,
+        (unsigned int)component->harmonic_order,
         (unsigned long)(peak_mv_x10 / 10u),
         (unsigned long)(peak_mv_x10 % 10u),
         (unsigned long)(frequency_x10 / 10u),
@@ -155,11 +154,10 @@ static bool prepare_snapshot(ec_g_waveform_hmi_t *view)
         "F1=%luHz",
         (unsigned long)(result->fundamental_hz + 0.5f));
     for (x = 0u; x < EC_PERIODIC_ANALYZER_MAX_COMPONENTS; ++x) {
-        if (x < result->component_count) {
+        if (result->components[x].harmonic_order != 0u) {
             format_component(
                 view->text[3u + x],
                 EC_G_WAVEFORM_TEXT_LENGTH,
-                (uint8_t)(x + 1u),
                 &result->components[x]);
         } else {
             (void)snprintf(

@@ -14,6 +14,7 @@ typedef struct {
     float peak_raw;
     float peak_v;
     uint16_t fft_bin;
+    uint8_t harmonic_order;
 } ec_periodic_component_t;
 
 typedef struct {
