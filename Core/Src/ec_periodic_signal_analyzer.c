@@ -8,6 +8,7 @@
 #define EC_PI_F 3.14159265358979323846f
 #define EC_TWO_PI_F (2.0f * EC_PI_F)
 #define EC_PEAK_GUARD_BINS 6u
+#define EC_PEAK_CANDIDATE_COUNT 8u
 #define EC_HARMONIC_MATCH_BINS 4.0f
 #define EC_MAX_HARMONIC_ORDER 50u
 #define EC_FREQUENCY_EDGE_GUARD_BINS 4u
@@ -331,8 +332,7 @@ bool ec_periodic_signal_analyzer_analyze(
     uint16_t maximum_bin;
     uint16_t minimum_sample = UINT16_MAX;
     uint16_t maximum_sample = 0u;
-    uint16_t selected_bin[EC_PERIODIC_ANALYZER_MAX_COMPONENTS] =
-        {0u, 0u, 0u};
+    uint16_t selected_bin[EC_PEAK_CANDIDATE_COUNT] = {0u};
     float component_real_raw[
         EC_PERIODIC_ANALYZER_MAX_COMPONENTS] =
         {0.0f, 0.0f, 0.0f};
@@ -481,8 +481,7 @@ bool ec_periodic_signal_analyzer_analyze(
             EC_PERIODIC_ANALYZER_SPECTRUM_BINS - 2u;
     }
 
-    while (selected_count <
-           EC_PERIODIC_ANALYZER_MAX_COMPONENTS &&
+    while (selected_count < EC_PEAK_CANDIDATE_COUNT &&
            minimum_bin <= maximum_bin) {
         float best_amplitude =
             analyzer->minimum_component_peak_raw;
@@ -591,6 +590,8 @@ bool ec_periodic_signal_analyzer_analyze(
             float ratio;
             int harmonic;
             uint8_t insert_at;
+            uint8_t existing_index;
+            bool duplicate_harmonic = false;
 
             bin_position =
                 interpolated_bin(
@@ -605,6 +606,21 @@ bool ec_periodic_signal_analyzer_analyze(
                       fundamental_bin_position *
                           (float)harmonic) >
                     EC_HARMONIC_MATCH_BINS) {
+                continue;
+            }
+
+            for (existing_index = 0u;
+                 existing_index < legal_component_count;
+                 ++existing_index) {
+                if (component_harmonic[existing_index] ==
+                    (uint8_t)harmonic) {
+                    duplicate_harmonic = true;
+                    break;
+                }
+            }
+            if (duplicate_harmonic ||
+                legal_component_count >=
+                    EC_PERIODIC_ANALYZER_MAX_COMPONENTS) {
                 continue;
             }
 
