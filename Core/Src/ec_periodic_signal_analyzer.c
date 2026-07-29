@@ -1,5 +1,7 @@
 #include "ec_periodic_signal_analyzer.h"
 
+#include "arm_math.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -10,66 +12,8 @@
 #define EC_HARMONIC_MATCH_BINS 4.0f
 #define EC_LOG_EPSILON 1.0e-20f
 
-static void fft_radix2(float *real, float *imag, size_t count)
-{
-    size_t i;
-    size_t j = 0u;
-    size_t length;
-
-    for (i = 1u; i < count; ++i) {
-        size_t bit = count >> 1u;
-        while ((j & bit) != 0u) {
-            j ^= bit;
-            bit >>= 1u;
-        }
-        j ^= bit;
-        if (i < j) {
-            const float real_temp = real[i];
-            const float imag_temp = imag[i];
-            real[i] = real[j];
-            imag[i] = imag[j];
-            real[j] = real_temp;
-            imag[j] = imag_temp;
-        }
-    }
-
-    for (length = 2u; length <= count; length <<= 1u) {
-        const float angle = -EC_TWO_PI_F / (float)length;
-        const float step_real = cosf(angle);
-        const float step_imag = sinf(angle);
-        const size_t half = length >> 1u;
-        size_t base;
-
-        for (base = 0u; base < count; base += length) {
-            float twiddle_real = 1.0f;
-            float twiddle_imag = 0.0f;
-
-            for (j = 0u; j < half; ++j) {
-                const size_t even = base + j;
-                const size_t odd = even + half;
-                const float odd_real =
-                    real[odd] * twiddle_real -
-                    imag[odd] * twiddle_imag;
-                const float odd_imag =
-                    real[odd] * twiddle_imag +
-                    imag[odd] * twiddle_real;
-                const float next_twiddle_real =
-                    twiddle_real * step_real -
-                    twiddle_imag * step_imag;
-                const float next_twiddle_imag =
-                    twiddle_imag * step_real +
-                    twiddle_real * step_imag;
-
-                real[odd] = real[even] - odd_real;
-                imag[odd] = imag[even] - odd_imag;
-                real[even] += odd_real;
-                imag[even] += odd_imag;
-                twiddle_real = next_twiddle_real;
-                twiddle_imag = next_twiddle_imag;
-            }
-        }
-    }
-}
+static arm_rfft_fast_instance_f32 g_rfft_4096;
+static bool g_rfft_4096_initialized;
 
 static float interpolated_bin(const float *spectrum,
                               uint16_t bin)
@@ -227,6 +171,13 @@ bool ec_periodic_signal_analyzer_init(
     }
 
     memset(analyzer, 0, sizeof(*analyzer));
+    if (!g_rfft_4096_initialized) {
+        if (arm_rfft_fast_init_4096_f32(&g_rfft_4096) !=
+            ARM_MATH_SUCCESS) {
+            return false;
+        }
+        g_rfft_4096_initialized = true;
+    }
     analyzer->minimum_frequency_hz = minimum_frequency_hz;
     analyzer->maximum_frequency_hz = maximum_frequency_hz;
     analyzer->minimum_component_peak_raw =
@@ -353,7 +304,6 @@ bool ec_periodic_signal_analyzer_analyze(
 
         square_sum += centered * centered;
         analyzer->fft_real[index] = centered * window;
-        analyzer->fft_imag[index] = 0.0f;
         window_sum += window;
         window_real = next_window_real;
         window_imag = next_window_imag;
@@ -364,23 +314,33 @@ bool ec_periodic_signal_analyzer_analyze(
     result->true_rms_v =
         result->true_rms_raw * raw_to_volts;
 
-    fft_radix2(analyzer->fft_real,
-               analyzer->fft_imag,
-               EC_PERIODIC_ANALYZER_FFT_SIZE);
+    arm_rfft_fast_f32(&g_rfft_4096,
+                      analyzer->fft_real,
+                      analyzer->fft_imag,
+                      0u);
 
-    for (index = 0u;
-         index < EC_PERIODIC_ANALYZER_SPECTRUM_BINS;
+    analyzer->spectrum_peak_raw[0u] =
+        (window_sum > 0.0f)
+            ? fabsf(analyzer->fft_imag[0u]) / window_sum
+            : 0.0f;
+    for (index = 1u;
+         index < EC_PERIODIC_ANALYZER_FFT_SIZE / 2u;
          ++index) {
-        const float magnitude = sqrtf(
-            analyzer->fft_real[index] *
-                analyzer->fft_real[index] +
-            analyzer->fft_imag[index] *
-                analyzer->fft_imag[index]);
+        const float real = analyzer->fft_imag[2u * index];
+        const float imag =
+            analyzer->fft_imag[2u * index + 1u];
+        const float magnitude =
+            sqrtf(real * real + imag * imag);
         analyzer->spectrum_peak_raw[index] =
             (window_sum > 0.0f)
                 ? 2.0f * magnitude / window_sum
                 : 0.0f;
     }
+    analyzer->spectrum_peak_raw[
+        EC_PERIODIC_ANALYZER_FFT_SIZE / 2u] =
+        (window_sum > 0.0f)
+            ? fabsf(analyzer->fft_imag[1u]) / window_sum
+            : 0.0f;
 
     effective_maximum_hz = analyzer->maximum_frequency_hz;
     if (effective_maximum_hz >
