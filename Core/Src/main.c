@@ -98,6 +98,8 @@ volatile uint32_t g_adc_error_count = 0u;
 volatile uint32_t g_adc_start_status = 0u;
 volatile uint32_t g_adc_first_packed = 0u;
 volatile uint32_t g_adc_dual_ccr = 0u;
+volatile uint32_t g_adc_kernel_clock_hz = 0u;
+volatile uint32_t g_adc_clock_hz = 0u;
 volatile float g_adc_analysis_sample_rate_hz = 0.0f;
 volatile uint32_t g_adc_dma_callback_count = 0u;
 volatile uint32_t g_adc_dma_interval_cycles = 0u;
@@ -452,6 +454,10 @@ int main(void)
   MX_TIM3_Init();
   MX_UART7_Init();
   /* USER CODE BEGIN 2 */
+  g_adc_kernel_clock_hz =
+      HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_ADC);
+  g_adc_clock_hz = g_adc_kernel_clock_hz / 2u;
+
   /*
    * 本板VREF+上电后存在可测的建立过程。RM0433建议VREF+变化超过10%后
    * 重新校准ADC，因此应等待参考电压稳定，再由采集模块执行完整校准。
@@ -614,8 +620,8 @@ void PeriphCommonClock_Config(void)
   */
   PeriphClkInitStruct.PeriphClockSelection = RCC_PERIPHCLK_ADC;
   PeriphClkInitStruct.PLL2.PLL2M = 32;
-  PeriphClkInitStruct.PLL2.PLL2N = 80;
-  PeriphClkInitStruct.PLL2.PLL2P = 2;
+  PeriphClkInitStruct.PLL2.PLL2N = 144;
+  PeriphClkInitStruct.PLL2.PLL2P = 4;
   PeriphClkInitStruct.PLL2.PLL2Q = 2;
   PeriphClkInitStruct.PLL2.PLL2R = 2;
   PeriphClkInitStruct.PLL2.PLL2RGE = RCC_PLL2VCIRANGE_1;
