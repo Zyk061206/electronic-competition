@@ -10,6 +10,7 @@
 #define EC_PEAK_GUARD_BINS 6u
 #define EC_HARMONIC_SEARCH_BINS 3u
 #define EC_HARMONIC_MATCH_BINS 4.0f
+#define EC_FREQUENCY_EDGE_GUARD_BINS 4u
 #define EC_LOG_EPSILON 1.0e-20f
 
 static arm_rfft_fast_instance_f32 g_rfft_4096;
@@ -342,7 +343,17 @@ bool ec_periodic_signal_analyzer_analyze(
             ? fabsf(analyzer->fft_imag[1u]) / window_sum
             : 0.0f;
 
-    effective_maximum_hz = analyzer->maximum_frequency_hz;
+    /*
+     * Include a few bins beyond the nominal limits. A legal component
+     * exactly at 10 kHz or 500 kHz can have its largest discrete FFT bin
+     * just outside a floor/ceil-truncated range because of clock tolerance
+     * and spectral interpolation. The reported frequency remains the
+     * interpolated value; this guard only prevents rejecting an edge peak.
+     */
+    effective_maximum_hz =
+        analyzer->maximum_frequency_hz +
+        (float)EC_FREQUENCY_EDGE_GUARD_BINS *
+            result->bin_spacing_hz;
     if (effective_maximum_hz >
         0.5f * sample_rate_hz -
             result->bin_spacing_hz) {
@@ -350,9 +361,16 @@ bool ec_periodic_signal_analyzer_analyze(
             0.5f * sample_rate_hz -
             result->bin_spacing_hz;
     }
-    minimum_bin = (uint16_t)ceilf(
-        analyzer->minimum_frequency_hz /
-        result->bin_spacing_hz);
+    if (analyzer->minimum_frequency_hz >
+        (float)EC_FREQUENCY_EDGE_GUARD_BINS *
+            result->bin_spacing_hz) {
+        minimum_bin = (uint16_t)floorf(
+            analyzer->minimum_frequency_hz /
+                result->bin_spacing_hz -
+            (float)EC_FREQUENCY_EDGE_GUARD_BINS);
+    } else {
+        minimum_bin = 1u;
+    }
     maximum_bin = (uint16_t)floorf(
         effective_maximum_hz /
         result->bin_spacing_hz);
