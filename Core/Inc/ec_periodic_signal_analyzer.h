@@ -10,9 +10,25 @@
 #define EC_PERIODIC_ANALYZER_MAX_COMPONENTS 3u
 
 typedef struct {
+    /* Published harmonic-locked frequency used by the UI/reconstruction. */
     float frequency_hz;
+    /* Independent FFT peak estimate retained for diagnostics. */
+    float observed_frequency_hz;
     float peak_raw;
     float peak_v;
+    /*
+     * Cosine-reference phase of this component at samples[0].
+     * Keeping phase in the published result lets display/application code
+     * reconstruct the measured waveform without resampling a 500 kHz input
+     * from only about 2.7 ADC samples per period.
+     */
+    float phase_rad;
+    /*
+     * Time-origin-independent sine-reference phase relative to the
+     * fundamental, in [-180, 180] degrees. This convention directly
+     * matches the harmonic-phase setting used by typical generators.
+     */
+    float relative_phase_deg;
     uint16_t fft_bin;
     uint8_t harmonic_order;
 } ec_periodic_component_t;
@@ -22,6 +38,9 @@ typedef struct {
     uint8_t component_count;
     float sample_rate_hz;
     float bin_spacing_hz;
+    float spectrum_noise_floor_raw;
+    float peak_detection_threshold_raw;
+    float strongest_peak_raw;
     float mean_raw;
     float sampled_vpp_raw;
     float sampled_vpp_v;

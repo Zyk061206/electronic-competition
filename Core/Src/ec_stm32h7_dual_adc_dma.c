@@ -317,3 +317,15 @@ bool ec_stm32h7_dual_adc_dma_take_ready(
     *half_index = half;
     return true;
 }
+
+void ec_stm32h7_dual_adc_dma_discard_ready(
+    ec_stm32h7_dual_adc_dma_t *stream)
+{
+    uint32_t primask;
+
+    if (!stream) return;
+    primask = __get_PRIMASK();
+    __disable_irq();
+    stream->ready_mask = 0u;
+    if (primask == 0u) __enable_irq();
+}

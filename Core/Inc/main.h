@@ -57,6 +57,10 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define PERIOD_KEY_Pin GPIO_PIN_3
+#define PERIOD_KEY_GPIO_Port GPIOE
+#define START_KEY_Pin GPIO_PIN_5
+#define START_KEY_GPIO_Port GPIOC
 /* USER CODE BEGIN Private defines */
 
 /* USER CODE END Private defines */

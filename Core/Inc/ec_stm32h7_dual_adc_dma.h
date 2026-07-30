@@ -68,6 +68,14 @@ bool ec_stm32h7_dual_adc_dma_take_ready(
     const uint32_t **frames,
     size_t *frame_count,
     unsigned int *half_index);
+/*
+ * Atomically forget every pending half-buffer notification. This is useful
+ * after a long foreground calculation: the DMA may have wrapped several
+ * times, so an old ready bit no longer proves that its half is not currently
+ * being overwritten. The next take_ready() then waits for a fresh callback.
+ */
+void ec_stm32h7_dual_adc_dma_discard_ready(
+    ec_stm32h7_dual_adc_dma_t *stream);
 bool ec_stm32h7_dual_adc_dma_half_callback(
     ec_stm32h7_dual_adc_dma_t *stream,
     ADC_HandleTypeDef *hadc);

@@ -21,14 +21,11 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "ec_adc_multichannel.h"
-#include "ec_dual_signal_analysis.h"
 #include "ec_g_measurement_app.h"
-#include "ec_g_waveform_hmi.h"
-#include "ec_measurement_filter.h"
-#include "ec_signal_hmi.h"
-#include "ec_signal_metrics.h"
+#include "ec_g_vgus_display.h"
 #include "ec_stm32h7_dual_adc_dma.h"
+#include "ec_two_button.h"
+#include "ec_vgus.h"
 
 /* USER CODE END Includes */
 
@@ -56,6 +53,14 @@
 #define APP_ADC_REFERENCE_V      3.30f
 #define APP_ADC_FULL_SCALE       65535u
 /*
+ * Oscilloscope-referenced two-point amplitude calibration. Before the
+ * final scale, 50.0 mVpp produced 49.3 mVpp and a 250.0 mVpp check
+ * produced 247.8 mVpp after the former one-point correction. A
+ * least-squares gain constrained through zero gives 1.02285072 and keeps
+ * both levels close without introducing a false nonzero amplitude.
+ */
+#define APP_ADC_AMPLITUDE_CALIBRATION 1.02285072f
+/*
  * Board measurements show that this generated RCC/TIM3 configuration counts
  * at 100 MHz. The ADC delivered about 1.344 MS/s when overdriven by a 2 MHz
  * request, which means triggers were being lost. ARR=74 requests a uniform
@@ -63,6 +68,8 @@
  * about 2.67 samples per cycle at the G-topic 500 kHz upper limit.
  */
 #define APP_ADC_SAMPLE_RATE_HZ   1333333.0f
+#define APP_ADC_VERIFY_RATE_1_HZ 1315789.0f
+#define APP_ADC_VERIFY_RATE_2_HZ 1298701.0f
 #define APP_TIM3_EFFECTIVE_CLOCK_HZ 100000000u
 /*
  * The timer clock is derived from the board's HSI. A four-point calibration
@@ -70,10 +77,6 @@
  * scale error. Correct the effective sample cadence without changing ARR.
  */
 #define APP_ADC_FREQUENCY_CALIBRATION 1.00236984f
-#define APP_ADC_FREQ_MIN_P2P     128.0f
-#define APP_DUAL_MIN_RMS_RAW     64.0f
-#define APP_DISPLAY_FILTER_ALPHA 0.10f
-#define APP_HMI_REFRESH_MS       500u
 #define APP_ADC_VREF_SETTLE_MS   1000u
 
 /* USER CODE END PD */
@@ -103,8 +106,21 @@ UART_HandleTypeDef huart7;
 static uint32_t g_adc_dma_buffer[APP_ADC_BUFFER_FRAMES]
     __attribute__((aligned(32)));
 static ec_stm32h7_dual_adc_dma_t g_adc_stream;
-static ec_measurement_filter_t g_measurement_filter;
-static ec_signal_hmi_t g_signal_hmi;
+/*
+ * Three nearby, pairwise-distinct TIM3 dividers (75/76/77) retain at least
+ * 2.6 samples per 500 kHz cycle. A real 10...500 kHz component stays at the
+ * same frequency in all three captures, whereas a >=1 MHz component aliases
+ * to a different apparent frequency at each rate and can be rejected.
+ */
+static const float g_adc_validation_sample_rates_hz[
+    EC_G_VALIDATION_RATE_COUNT] = {
+        APP_ADC_SAMPLE_RATE_HZ,
+        APP_ADC_VERIFY_RATE_1_HZ,
+        APP_ADC_VERIFY_RATE_2_HZ
+    };
+ec_vgus_t g_vgus;
+ec_g_vgus_display_t g_g_vgus_display;
+ec_two_button_t g_board_buttons;
 
 volatile float g_adc_pc4_raw = 0.0f;
 volatile float g_adc_pa6_raw = 0.0f;
@@ -135,29 +151,6 @@ volatile float g_pc4_ac_rms_v = 0.0f;
 volatile float g_pc4_frequency_hz = 0.0f;
 volatile uint32_t g_pc4_frequency_valid = 0u;
 
-volatile float g_pa6_min_v = 0.0f;
-volatile float g_pa6_max_v = 0.0f;
-volatile float g_pa6_vpp = 0.0f;
-volatile float g_pa6_ac_rms_v = 0.0f;
-volatile float g_pa6_frequency_hz = 0.0f;
-volatile uint32_t g_pa6_frequency_valid = 0u;
-
-volatile float g_dual_frequency_hz = 0.0f;
-volatile float g_pa6_over_pc4_gain_ratio = 0.0f;
-volatile float g_pa6_over_pc4_gain_db = 0.0f;
-volatile float g_pa6_minus_pc4_phase_deg = 0.0f;
-volatile float g_pc4_fundamental_rms_v = 0.0f;
-volatile float g_pa6_fundamental_rms_v = 0.0f;
-volatile uint32_t g_dual_analysis_valid = 0u;
-
-volatile float g_filtered_frequency_hz = 0.0f;
-volatile float g_filtered_gain_ratio = 0.0f;
-volatile float g_filtered_gain_db = 0.0f;
-volatile float g_filtered_phase_deg = 0.0f;
-volatile float g_filtered_pc4_rms_v = 0.0f;
-volatile float g_filtered_pa6_rms_v = 0.0f;
-volatile uint32_t g_filtered_measurement_valid = 0u;
-
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -173,6 +166,7 @@ static void MX_UART7_Init(void);
 /* USER CODE BEGIN PFP */
 static void App_ProcessAdc(void);
 static void App_RecordAdcDmaTiming(ADC_HandleTypeDef *hadc);
+static void App_ServiceUi(void);
 
 /* USER CODE END PFP */
 
@@ -243,14 +237,27 @@ static void App_ProcessAdc(void)
                                          &half_index))
   {
     /*
+     * FFT analysis is deliberately one-shot. While the display is sending
+     * its complete 320-point curves, discard ready DMA halves instead of
+     * running another 20-30 ms FFT between every serial frame.
+     */
+    if (!ec_g_vgus_display_analysis_requested(
+            &g_g_vgus_display))
+    {
+      g_adc_last_half = half_index;
+      g_adc_block_count++;
+      g_adc_dropped_half_count =
+          g_adc_stream.dropped_half_count;
+      g_adc_error_count = g_adc_stream.error_count;
+      return;
+    }
+
+    /*
      * Cortex-M7 is little-endian, so each packed 32-bit frame appears as
      * [ADC1 low half-word, ADC2 high half-word] to the interleaved analyzer.
      */
     const uint16_t *samples =
         (const uint16_t *)(const void *)packed_frames;
-    float pc4_mean;
-    float pa6_mean;
-    float common_frequency_hz;
     const float raw_to_voltage =
         APP_ADC_REFERENCE_V / (float)APP_ADC_FULL_SCALE;
     /*
@@ -265,10 +272,7 @@ static void App_ProcessAdc(void)
             APP_ADC_FREQUENCY_CALIBRATION
         : APP_ADC_SAMPLE_RATE_HZ *
             APP_ADC_FREQUENCY_CALIBRATION;
-    ec_signal_metrics_t pc4_metrics;
-    ec_signal_metrics_t pa6_metrics;
-    ec_dual_signal_result_t dual_result;
-    ec_filtered_measurement_t filtered_result;
+    bool completed;
 
     g_adc_analysis_sample_rate_hz =
         analysis_sample_rate_hz;
@@ -279,202 +283,54 @@ static void App_ProcessAdc(void)
     }
     g_adc_dual_ccr = ADC12_COMMON->CCR;
 
+    completed =
+        ec_g_measurement_app_process_interleaved_u16(
+            samples,
+            frame_count,
+            analysis_sample_rate_hz);
+
     /*
-     * G-topic analyzer currently uses the PC4/ADC1 sample from the existing
-     * simultaneous dual-ADC stream. Page 2 is the dedicated G-topic
-     * waveform and spectrum page.
+     * G-topic uses PC4/ADC1 from the simultaneous stream. ADC DMA remains
+     * continuous, but the physical START key requests exactly one FFT
+     * analysis and one complete display refresh.
      */
-    if (ec_signal_hmi_current_page(&g_signal_hmi) ==
-            EC_SIGNAL_HMI_PAGE_G_WAVEFORM)
+    if (completed && g_g_measurement_app.result.valid)
     {
-      const bool completed =
-          ec_g_measurement_app_process_interleaved_u16(
-          samples,
-          frame_count,
-          analysis_sample_rate_hz);
-
-      /*
-       * process_interleaved_u16() copies the selected channel before the DMA
-       * can wrap, then performs the relatively long FFT on that private
-       * snapshot. Do not run the legacy dual-channel analysis on the DMA
-       * pointer afterwards: by then the circular DMA may already be writing
-       * this half again.
-       */
-      if (completed && g_g_measurement_app.result.valid)
-      {
-        g_adc_pc4_raw = g_g_measurement_app.result.mean_raw;
-        g_adc_pc4_v =
-            g_g_measurement_app.result.mean_raw * raw_to_voltage;
-        g_pc4_vpp = g_g_measurement_app.result.vpp_v;
-        g_pc4_ac_rms_v =
-            g_g_measurement_app.result.true_rms_v;
-        g_pc4_frequency_hz =
-            g_g_measurement_app.result.fundamental_hz;
-        g_pc4_frequency_valid = 1u;
-      }
-      else if (completed)
-      {
-        g_pc4_frequency_valid = 0u;
-      }
-
-      g_adc_last_half = half_index;
-      g_adc_block_count++;
-      g_adc_dropped_half_count =
-          g_adc_stream.dropped_half_count;
-      g_adc_error_count = g_adc_stream.error_count;
-      return;
+      g_adc_pc4_raw = g_g_measurement_app.result.mean_raw;
+      g_adc_pc4_v =
+          g_g_measurement_app.result.mean_raw * raw_to_voltage;
+      g_pc4_vpp = g_g_measurement_app.result.vpp_v;
+      g_pc4_ac_rms_v =
+          g_g_measurement_app.result.true_rms_v;
+      g_pc4_frequency_hz =
+          g_g_measurement_app.result.fundamental_hz;
+      g_pc4_frequency_valid = 1u;
     }
-
-    if ((frame_count > 0u) &&
-        ec_adc_channel_mean_u16(samples,
-                                frame_count,
-                                APP_ADC_CHANNEL_COUNT,
-                                0u,
-                                &pc4_mean) &&
-        ec_adc_channel_mean_u16(samples,
-                                frame_count,
-                                APP_ADC_CHANNEL_COUNT,
-                                1u,
-                                &pa6_mean) &&
-        ec_signal_metrics_analyze_interleaved_u16(
-            samples,
-            frame_count,
-            APP_ADC_CHANNEL_COUNT,
-            0u,
-            analysis_sample_rate_hz,
-            APP_ADC_FULL_SCALE,
-            APP_ADC_REFERENCE_V,
-            APP_ADC_FREQ_MIN_P2P,
-            &pc4_metrics) &&
-        ec_signal_metrics_analyze_interleaved_u16(
-            samples,
-            frame_count,
-            APP_ADC_CHANNEL_COUNT,
-            1u,
-            analysis_sample_rate_hz,
-            APP_ADC_FULL_SCALE,
-            APP_ADC_REFERENCE_V,
-            APP_ADC_FREQ_MIN_P2P,
-            &pa6_metrics))
+    else if (completed)
     {
-      g_adc_pc4_raw = pc4_mean;
-      g_adc_pa6_raw = pa6_mean;
-      g_adc_pc4_v = pc4_mean * APP_ADC_REFERENCE_V / APP_ADC_FULL_SCALE;
-      g_adc_pa6_v = pa6_mean * APP_ADC_REFERENCE_V / APP_ADC_FULL_SCALE;
-
-      g_pc4_min_v = pc4_metrics.minimum_voltage;
-      g_pc4_max_v = pc4_metrics.maximum_voltage;
-      g_pc4_vpp = pc4_metrics.peak_to_peak_voltage;
-      g_pc4_ac_rms_v = pc4_metrics.ac_rms_voltage;
-      g_pc4_frequency_hz = pc4_metrics.frequency_hz;
-      g_pc4_frequency_valid = pc4_metrics.frequency_valid ? 1u : 0u;
-
-      g_pa6_min_v = pa6_metrics.minimum_voltage;
-      g_pa6_max_v = pa6_metrics.maximum_voltage;
-      g_pa6_vpp = pa6_metrics.peak_to_peak_voltage;
-      g_pa6_ac_rms_v = pa6_metrics.ac_rms_voltage;
-      g_pa6_frequency_hz = pa6_metrics.frequency_hz;
-      g_pa6_frequency_valid = pa6_metrics.frequency_valid ? 1u : 0u;
-
-      if (pc4_metrics.frequency_valid &&
-          pa6_metrics.frequency_valid)
-      {
-        common_frequency_hz =
-            0.5f * (pc4_metrics.frequency_hz +
-                    pa6_metrics.frequency_hz);
-      }
-      else if (pc4_metrics.frequency_valid)
-      {
-        common_frequency_hz = pc4_metrics.frequency_hz;
-      }
-      else if (pa6_metrics.frequency_valid)
-      {
-        common_frequency_hz = pa6_metrics.frequency_hz;
-      }
-      else
-      {
-        common_frequency_hz = 0.0f;
-      }
-
-      if (common_frequency_hz > 0.0f &&
-          ec_dual_signal_analyze_interleaved_u16(
-              samples,
-              frame_count,
-              APP_ADC_CHANNEL_COUNT,
-              0u,
-              1u,
-              analysis_sample_rate_hz,
-              common_frequency_hz,
-              APP_DUAL_MIN_RMS_RAW,
-              &dual_result) &&
-          dual_result.valid)
-      {
-        g_dual_frequency_hz = dual_result.frequency_hz;
-        g_pa6_over_pc4_gain_ratio = dual_result.gain_ratio;
-        g_pa6_over_pc4_gain_db = dual_result.gain_db;
-        g_pa6_minus_pc4_phase_deg =
-            dual_result.phase_difference_deg;
-        g_pc4_fundamental_rms_v =
-            dual_result.reference_fundamental_rms_raw *
-            raw_to_voltage;
-        g_pa6_fundamental_rms_v =
-            dual_result.test_fundamental_rms_raw *
-            raw_to_voltage;
-        g_dual_analysis_valid = 1u;
-
-        if (ec_measurement_filter_update(
-                &g_measurement_filter,
-                &dual_result,
-                &filtered_result) &&
-            filtered_result.valid)
-        {
-          g_filtered_frequency_hz =
-              filtered_result.frequency_hz;
-          g_filtered_gain_ratio =
-              filtered_result.gain_ratio;
-          g_filtered_gain_db = filtered_result.gain_db;
-          g_filtered_phase_deg =
-              filtered_result.phase_difference_deg;
-          g_filtered_pc4_rms_v =
-              filtered_result.reference_rms_raw *
-              raw_to_voltage;
-          g_filtered_pa6_rms_v =
-              filtered_result.test_rms_raw *
-              raw_to_voltage;
-          g_filtered_measurement_valid = 1u;
-          ec_signal_hmi_publish(
-              &g_signal_hmi,
-              filtered_result.frequency_hz,
-              filtered_result.gain_db,
-              filtered_result.phase_difference_deg,
-              g_filtered_pc4_rms_v,
-              g_filtered_pa6_rms_v,
-              true);
-        }
-        else
-        {
-          g_filtered_measurement_valid = 0u;
-          ec_signal_hmi_publish(
-              &g_signal_hmi,
-              0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false);
-        }
-      }
-      else
-      {
-        g_dual_analysis_valid = 0u;
-        g_filtered_measurement_valid = 0u;
-        ec_signal_hmi_publish(
-            &g_signal_hmi,
-            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false);
-      }
-
-      g_adc_last_half = half_index;
-      g_adc_block_count++;
+      g_pc4_frequency_valid = 0u;
     }
+    g_adc_last_half = half_index;
+    g_adc_block_count++;
   }
 
   g_adc_dropped_half_count = g_adc_stream.dropped_half_count;
   g_adc_error_count = g_adc_stream.error_count;
+}
+
+static void App_ServiceUi(void)
+{
+  ec_two_button_service(&g_board_buttons);
+  if (ec_two_button_take_period_press(&g_board_buttons))
+  {
+    ec_g_vgus_display_toggle_period(&g_g_vgus_display);
+  }
+  if (ec_two_button_take_start_press(&g_board_buttons))
+  {
+    ec_g_vgus_display_request_measurement(
+        &g_g_vgus_display);
+  }
+  ec_g_vgus_display_service(&g_g_vgus_display);
 }
 
 /* USER CODE END 0 */
@@ -533,20 +389,20 @@ int main(void)
    */
   HAL_Delay(APP_ADC_VREF_SETTLE_MS);
 
-  if (!ec_measurement_filter_init(
-          &g_measurement_filter,
-          APP_DISPLAY_FILTER_ALPHA))
+  if (!ec_vgus_init(&g_vgus, &huart7))
   {
-    g_adc_start_status = 0xE0u;
+    g_adc_start_status = 0xE3u;
     Error_Handler();
   }
 
-  if (!ec_signal_hmi_init(
-          &g_signal_hmi,
-          &huart7,
-          APP_HMI_REFRESH_MS))
+  if (!ec_two_button_init(
+          &g_board_buttons,
+          PERIOD_KEY_GPIO_Port,
+          PERIOD_KEY_Pin,
+          START_KEY_GPIO_Port,
+          START_KEY_Pin))
   {
-    g_adc_start_status = 0xE3u;
+    g_adc_start_status = 0xE4u;
     Error_Handler();
   }
 
@@ -565,17 +421,23 @@ int main(void)
   }
 
   if (!ec_g_measurement_app_init(
-          APP_ADC_REFERENCE_V / (float)APP_ADC_FULL_SCALE,
+          APP_ADC_REFERENCE_V /
+              (float)APP_ADC_FULL_SCALE *
+              APP_ADC_AMPLITUDE_CALIBRATION,
           APP_ADC_CHANNEL_COUNT,
           0u,
-          &g_adc_stream))
+          &g_adc_stream,
+          APP_TIM3_EFFECTIVE_CLOCK_HZ,
+          g_adc_validation_sample_rates_hz,
+          EC_G_VALIDATION_RATE_COUNT))
   {
     g_adc_start_status = 0xE7u;
     Error_Handler();
   }
 
-  if (!ec_g_waveform_hmi_init(
-          &g_signal_hmi,
+  if (!ec_g_vgus_display_init(
+          &g_g_vgus_display,
+          &g_vgus,
           &g_g_measurement_app))
   {
     g_adc_start_status = 0xE5u;
@@ -611,11 +473,9 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    ec_signal_hmi_service(&g_signal_hmi);
-    ec_g_waveform_hmi_service();
+    App_ServiceUi();
     App_ProcessAdc();
-    ec_signal_hmi_service(&g_signal_hmi);
-    ec_g_waveform_hmi_service();
+    App_ServiceUi();
   }
   /* USER CODE END 3 */
 }
@@ -895,11 +755,11 @@ static void MX_UART7_Init(void)
 
   /* USER CODE END UART7_Init 1 */
   huart7.Instance = UART7;
-  huart7.Init.BaudRate = 9600;
+  huart7.Init.BaudRate = 115200;
   huart7.Init.WordLength = UART_WORDLENGTH_8B;
   huart7.Init.StopBits = UART_STOPBITS_1;
   huart7.Init.Parity = UART_PARITY_NONE;
-  huart7.Init.Mode = UART_MODE_TX_RX;
+  huart7.Init.Mode = UART_MODE_TX;
   huart7.Init.HwFlowCtl = UART_HWCONTROL_NONE;
   huart7.Init.OverSampling = UART_OVERSAMPLING_16;
   huart7.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
@@ -954,11 +814,22 @@ static void MX_GPIO_Init(void)
 
   /* USER CODE END MX_GPIO_Init_1 */
 
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOH_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOE_CLK_ENABLE();
+
+  /*Configure GPIO pins : PERIOD_KEY_Pin START_KEY_Pin */
+  GPIO_InitStruct.Pin = PERIOD_KEY_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
+  HAL_GPIO_Init(PERIOD_KEY_GPIO_Port, &GPIO_InitStruct);
+
+  GPIO_InitStruct.Pin = START_KEY_Pin;
+  HAL_GPIO_Init(START_KEY_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
@@ -985,17 +856,12 @@ void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc)
 
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 {
-  ec_signal_hmi_uart_tx_complete_callback(&g_signal_hmi, huart);
-}
-
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
-{
-  ec_signal_hmi_uart_rx_complete_callback(&g_signal_hmi, huart);
+  ec_vgus_uart_tx_complete_callback(&g_vgus, huart);
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
-  ec_signal_hmi_uart_error_callback(&g_signal_hmi, huart);
+  ec_vgus_uart_error_callback(&g_vgus, huart);
 }
 
 /* USER CODE END 4 */

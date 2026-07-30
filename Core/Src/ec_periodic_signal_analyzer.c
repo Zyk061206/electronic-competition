@@ -15,6 +15,9 @@
 #define EC_COMPONENT_ENERGY_RADIUS_BINS 4u
 #define EC_RECONSTRUCTION_POINTS 2048u
 #define EC_LOG_EPSILON 1.0e-20f
+#define EC_NOISE_CLIP_MULTIPLIER 4.0f
+#define EC_NOISE_THRESHOLD_MULTIPLIER 8.0f
+#define EC_FUNDAMENTAL_MIN_STRONGEST_RATIO 0.50f
 
 static arm_rfft_fast_instance_f32 g_rfft_4096;
 static bool g_rfft_4096_initialized;
@@ -39,6 +42,17 @@ static float interpolated_bin(const float *spectrum,
     if (offset > 0.5f) offset = 0.5f;
     if (offset < -0.5f) offset = -0.5f;
     return (float)bin + offset;
+}
+
+static float wrap_phase_radians(float phase)
+{
+    while (phase > EC_PI_F) {
+        phase -= EC_TWO_PI_F;
+    }
+    while (phase <= -EC_PI_F) {
+        phase += EC_TWO_PI_F;
+    }
+    return phase;
 }
 
 static float project_component_raw(
@@ -328,6 +342,7 @@ bool ec_periodic_signal_analyzer_analyze(
     float window_step_real;
     float window_step_imag;
     float effective_maximum_hz;
+    float peak_detection_threshold_raw;
     uint16_t minimum_bin;
     uint16_t maximum_bin;
     uint16_t minimum_sample = UINT16_MAX;
@@ -481,10 +496,66 @@ bool ec_periodic_signal_analyzer_analyze(
             EC_PERIODIC_ANALYZER_SPECTRUM_BINS - 2u;
     }
 
+    /*
+     * Estimate the broadband FFT noise floor without letting a few signal
+     * peaks dominate it. The first mean establishes a clipping level; the
+     * second mean excludes bins above that level. Random 20 mVpp time-domain
+     * noise spreads across many FFT bins, while a real periodic component
+     * remains concentrated in a narrow peak.
+     */
+    {
+        float first_sum = 0.0f;
+        float clipped_sum = 0.0f;
+        float first_mean;
+        float clip_limit;
+        uint32_t first_count = 0u;
+        uint32_t clipped_count = 0u;
+        uint16_t bin;
+
+        for (bin = minimum_bin;
+             bin <= maximum_bin;
+             ++bin) {
+            first_sum +=
+                analyzer->spectrum_peak_raw[bin];
+            first_count++;
+        }
+        first_mean =
+            (first_count > 0u)
+                ? first_sum / (float)first_count
+                : 0.0f;
+        clip_limit =
+            EC_NOISE_CLIP_MULTIPLIER * first_mean;
+        for (bin = minimum_bin;
+             bin <= maximum_bin;
+             ++bin) {
+            const float magnitude =
+                analyzer->spectrum_peak_raw[bin];
+
+            if (magnitude <= clip_limit) {
+                clipped_sum += magnitude;
+                clipped_count++;
+            }
+        }
+        result->spectrum_noise_floor_raw =
+            (clipped_count > 0u)
+                ? clipped_sum / (float)clipped_count
+                : first_mean;
+    }
+    peak_detection_threshold_raw =
+        EC_NOISE_THRESHOLD_MULTIPLIER *
+        result->spectrum_noise_floor_raw;
+    if (peak_detection_threshold_raw <
+        analyzer->minimum_component_peak_raw) {
+        peak_detection_threshold_raw =
+            analyzer->minimum_component_peak_raw;
+    }
+    result->peak_detection_threshold_raw =
+        peak_detection_threshold_raw;
+
     while (selected_count < EC_PEAK_CANDIDATE_COUNT &&
            minimum_bin <= maximum_bin) {
         float best_amplitude =
-            analyzer->minimum_component_peak_raw;
+            peak_detection_threshold_raw;
         uint16_t best_bin = 0u;
         uint16_t bin;
 
@@ -522,12 +593,17 @@ bool ec_periodic_signal_analyzer_analyze(
         selected_bin[selected_count] = best_bin;
         selected_count++;
     }
+    if (selected_count > 0u) {
+        result->strongest_peak_raw =
+            analyzer->spectrum_peak_raw[selected_bin[0u]];
+    }
 
     if (selected_count > 0u) {
         uint8_t best_fundamental_index = 0u;
         uint8_t best_match_count = 0u;
         float best_matched_amplitude = 0.0f;
         float fundamental_bin_position;
+        float fundamental_frequency_hz;
         uint16_t component_bin[
             EC_PERIODIC_ANALYZER_MAX_COMPONENTS] =
             {0u, 0u, 0u};
@@ -549,6 +625,9 @@ bool ec_periodic_signal_analyzer_analyze(
              candidate < selected_count;
              ++candidate) {
             float matched_amplitude;
+            const float candidate_amplitude =
+                analyzer->spectrum_peak_raw[
+                    selected_bin[candidate]];
             const uint8_t match_count =
                 count_harmonic_matches(
                     analyzer->spectrum_peak_raw,
@@ -557,6 +636,20 @@ bool ec_periodic_signal_analyzer_analyze(
                     candidate,
                     &matched_amplitude);
 
+            /*
+             * A weak low-frequency noise spur can accidentally be close to
+             * an integer submultiple of a strong 350...500 kHz component.
+             * Without this guard it wins solely because it "explains" two
+             * peaks and reports f/10 as the fundamental. The problem source
+             * and our generator tests keep the real fundamental at least
+             * half as large as the strongest harmonic.
+             */
+            if (candidate != 0u &&
+                candidate_amplitude <
+                    EC_FUNDAMENTAL_MIN_STRONGEST_RATIO *
+                    result->strongest_peak_raw) {
+                continue;
+            }
             if (match_count > best_match_count ||
                 (match_count == best_match_count &&
                  match_count >= 2u &&
@@ -578,6 +671,9 @@ bool ec_periodic_signal_analyzer_analyze(
             interpolated_bin(
                 analyzer->spectrum_peak_raw,
                 selected_bin[best_fundamental_index]);
+        fundamental_frequency_hz =
+            fundamental_bin_position *
+            result->bin_spacing_hz;
 
         /*
          * Convert the selected spectral peaks to harmonic orders, then keep
@@ -647,11 +743,26 @@ bool ec_periodic_signal_analyzer_analyze(
             const uint16_t bin = component_bin[selected_index];
             const uint8_t harmonic =
                 component_harmonic[selected_index];
-            const float bin_position =
+            const float observed_bin_position =
                 interpolated_bin(
                     analyzer->spectrum_peak_raw, bin);
+            const float observed_frequency_hz =
+                observed_bin_position *
+                result->bin_spacing_hz;
+            /*
+             * The input definition guarantees periodic harmonic
+             * components. Use the independently detected peak only to
+             * identify and measure the component; publish and project it
+             * at the integer multiple of the refined fundamental. This
+             * prevents separate FFT interpolation errors from making a
+             * third harmonic appear at (for example) 155 kHz instead of
+             * 3 * 50 kHz.
+             */
             const float frequency_hz =
-                bin_position * result->bin_spacing_hz;
+                (harmonic == 1u)
+                    ? observed_frequency_hz
+                    : fundamental_frequency_hz *
+                        (float)harmonic;
             float projected_real_raw;
             float projected_imag_raw;
             float peak_raw;
@@ -690,8 +801,7 @@ bool ec_periodic_signal_analyzer_analyze(
             }
             if (harmonic != 1u &&
                 peak_raw <
-                    analyzer->
-                        minimum_component_peak_raw) {
+                    peak_detection_threshold_raw) {
                 continue;
             }
 
@@ -699,9 +809,20 @@ bool ec_periodic_signal_analyzer_analyze(
                 &result->components[
                     result->component_count];
             component->frequency_hz = frequency_hz;
+            component->observed_frequency_hz =
+                observed_frequency_hz;
             component->peak_raw = peak_raw;
             component->peak_v =
                 peak_raw * raw_to_volts;
+            /*
+             * project_component_raw() accumulates -x*sin(wt). For
+             * x=A*cos(wt+phase), that accumulator is +A*sin(phase);
+             * atan2(imaginary, real) is therefore the cosine-reference
+             * phase required for waveform reconstruction.
+             */
+            component->phase_rad =
+                atan2f(projected_imag_raw,
+                       projected_real_raw);
             component->fft_bin = bin;
             component->harmonic_order = harmonic;
             component_real_raw[result->component_count] =
@@ -714,8 +835,28 @@ bool ec_periodic_signal_analyzer_analyze(
 
     if (result->component_count > 0u) {
         float component_square_sum = 0.0f;
+        const float fundamental_phase =
+            result->components[0u].phase_rad;
         uint8_t component_index;
 
+        for (component_index = 0u;
+             component_index < result->component_count;
+             ++component_index) {
+            ec_periodic_component_t *component =
+                &result->components[component_index];
+            const float relative_phase =
+                wrap_phase_radians(
+                    component->phase_rad -
+                    (float)component->harmonic_order *
+                        fundamental_phase -
+                    ((float)component->harmonic_order -
+                     1.0f) *
+                        (0.5f * EC_PI_F));
+
+            component->relative_phase_deg =
+                relative_phase *
+                (180.0f / EC_PI_F);
+        }
         result->vpp_raw =
             reconstruct_vpp_raw(
                 result,
